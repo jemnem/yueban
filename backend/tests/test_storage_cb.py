@@ -12,6 +12,7 @@ from app.storage_cb import client as cb_client
 from app.storage_cb import quota as cb_quota
 from app.storage_cb import sessions as cb_sessions
 from app.storage_cb import settings_store
+from app.storage_cb import lessons as cb_lessons
 
 
 # ---------- settings_store 语义（mock REST 原语） ----------
@@ -262,3 +263,144 @@ def test_verify_nonce_once_invalid_nonce_skips_db(monkeypatch):
     monkeypatch.setattr(cb_quota, "claim_nonce",
                         lambda key: pytest.fail("非法 nonce 不应触占坑 RPC"))
     assert nonces.verify_nonce_once("garbage", "lesson-1", "user-1") is False
+
+
+# ---------- B2：lessons/sources store（课题 CRUD 与素材） ----------
+
+def test_lessons_list_recent(monkeypatch):
+    seen = {}
+
+    def fake_select(table, *, filters=None, columns="*", order=None, limit=None):
+        seen["select"] = (table, order, limit)
+        return [{"id": "l1", "topic": "t"}]
+
+    def fake_rpc(fn, args=None):
+        seen["rpc"] = fn
+        return 7
+
+    monkeypatch.setattr(cb_client, "select", fake_select)
+    monkeypatch.setattr(cb_client, "rpc", fake_rpc)
+    rows, total = cb_lessons.list_recent(50)
+    assert seen["select"] == ("lessons", "created_at.desc", 50)
+    assert seen["rpc"] == "lesson_count"
+    assert (rows, total) == ([{"id": "l1", "topic": "t"}], 7)
+
+
+def test_lessons_published_cards_or_filter(monkeypatch):
+    """目录过滤：is_published + or=(四产物 approved)——PostgREST or 语法"""
+    seen = {}
+
+    def fake_select(table, *, filters=None, columns="*", order=None, limit=None):
+        seen["filters"] = filters
+        seen["order"] = order
+        return []
+
+    monkeypatch.setattr(cb_client, "select", fake_select)
+    cb_lessons.published_cards()
+    assert seen["filters"]["is_published"] == "eq.true"
+    assert "status.eq.approved" in seen["filters"]["or"]
+    assert "script_status.eq.approved" in seen["filters"]["or"]
+    assert seen["order"] == "published_at.desc"
+
+
+def test_lessons_approved_ai_counts(monkeypatch):
+    assert cb_lessons.approved_ai_counts([]) == {}  # 空列表短路
+    seen = {}
+
+    def fake_rpc(fn, args=None):
+        seen["rpc"] = (fn, args)
+        return [{"lesson_id": "l1", "cnt": 3}]
+
+    monkeypatch.setattr(cb_client, "rpc", fake_rpc)
+    assert cb_lessons.approved_ai_counts(["l1", "l2"]) == {"l1": 3}  # 缺失=0
+    assert seen["rpc"] == ("approved_ai_inquiry_counts", {"p_lesson_ids": ["l1", "l2"]})
+
+
+def test_lessons_stages_filters(monkeypatch):
+    seen = {}
+
+    def fake_select(table, *, filters=None, columns="*", order=None, limit=None):
+        seen["tfo"] = (table, filters, order)
+        return []
+
+    monkeypatch.setattr(cb_client, "select", fake_select)
+    cb_lessons.stages("l1")
+    assert seen["tfo"] == ("generation_tasks",
+                           {"lesson_id": "eq.l1", "stage": "lt.100"}, "stage")
+
+
+def test_lessons_delete_cascade_covers_children(monkeypatch):
+    """级联删除：6 张子表 + content_drafts + lessons 全部按 lesson_id/id 删除"""
+    seen = []
+
+    def fake_delete(table, *, filters):
+        seen.append((table, filters))
+        return 1
+
+    monkeypatch.setattr(cb_client, "delete", fake_delete)
+    cb_lessons.delete_cascade("l1")
+    tables = [t for t, _ in seen]
+    for t in ("sources", "generation_tasks", "artifacts", "llm_usage",
+              "play_sessions", "inquiry_cards", "content_drafts", "lessons"):
+        assert t in tables
+    assert ("lessons", {"id": "eq.l1"}) in seen
+    # 子表按 lesson_id 过滤，lessons 按主键
+    for t, f in seen[:-1]:
+        assert f == {"lesson_id": "eq.l1"}
+
+
+def test_sources_filters(monkeypatch):
+    seen = {}
+
+    def fake_select(table, *, filters=None, columns="*", order=None, limit=None):
+        seen.setdefault("calls", []).append((table, filters, order))
+        return [{"id": 1, "lesson_id": "l1"}]
+
+    monkeypatch.setattr(cb_client, "select", fake_select)
+    cb_lessons.list_sources("l1", excluded=False)
+    cb_lessons.list_sources("l1", excluded=True)
+    t0, f0, o0 = seen["calls"][0]
+    assert (t0, o0) == ("sources", "id")
+    assert f0 == {"lesson_id": "eq.l1", "excluded": "eq.false"}
+    assert seen["calls"][1][1] == {"lesson_id": "eq.l1", "excluded": "eq.true"}
+
+
+def test_source_get_update(monkeypatch):
+    monkeypatch.setattr(cb_client, "select",
+                        lambda *a, **k: [{"id": 5, "lesson_id": "l1", "excluded": True}])
+    src = cb_lessons.get_source(5)
+    assert src["id"] == 5
+    seen = {}
+    monkeypatch.setattr(cb_client, "update",
+                        lambda table, *, filters, payload: seen.update(
+                            {"table": table, "filters": filters, "payload": payload}))
+    cb_lessons.update_source(5, {"excluded": False})
+    assert seen == {"table": "sources", "filters": {"id": "eq.5"},
+                    "payload": {"excluded": False}}
+
+
+def test_lessons_insert_generates_uid(monkeypatch):
+    monkeypatch.setattr(cb_client, "insert", lambda table, rows: rows)
+    row = cb_lessons.insert(topic="五四运动", now=cb_lessons.datetime(2026, 1, 1))
+    assert len(row["id"]) == 32 and row["status"] == "draft" and row["topic"] == "五四运动"
+
+
+# ---------- B2：catalog cloudbase 分发 ----------
+
+def test_catalog_dispatches_to_rest(monkeypatch):
+    """cloudbase 驱动下目录走 REST + RPC，不触 SessionLocal"""
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    rows = [{"id": "l1", "topic": "五四运动", "description": "d",
+             "status": "approved", "content_json": {"sections": []},
+             "script_json": {"meta": {"era_note": "1919"}, "acts": [
+                 {"character_id": "a", "choices": [{"plausible": True}]}]},
+             "script_status": "approved", "sandbox_status": "", "inquiry_status": "approved"}]
+    monkeypatch.setattr(cb_lessons, "published_cards", lambda: rows)
+    monkeypatch.setattr(cb_lessons, "approved_ai_counts", lambda ids: {"l1": 2})
+    from fastapi import Response
+    from app.api.catalog import catalog
+    data = catalog(Response())
+    pkg = data["packages"][0]
+    assert pkg["lesson_id"] == "l1" and pkg["title"] == "五四运动"
+    assert pkg["folds"]["content"] and pkg["folds"]["inquiry"] and not pkg["folds"]["sandbox"]
+    assert pkg["tags"]["infer_density"] == 1.0

@@ -15,6 +15,8 @@ import secrets
 from datetime import timedelta
 from pathlib import Path
 
+from fastapi import HTTPException
+
 os.environ["DB_DRIVER"] = "cloudbase"  # 必须先于 app.config 导入
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # backend/ 入 sys.path
 
@@ -92,6 +94,47 @@ def main() -> int:
     cb_client.delete("quota_counters", filters={"key": f"eq.{probe}"})
     cb_client.delete("user_identities", filters={"anon_uuid": "eq." + "p" * 32})
     print("[12] B1 探针已清理")
+
+    # ---------- P2-B2：课题 CRUD + 素材 ----------
+    from fastapi import Response
+    from app.api.catalog import catalog as catalog_endpoint
+    from app.api.lessons import (
+        create_lesson, delete_lesson, get_lesson, list_lessons,
+        list_sources, list_excluded_sources, create_custom_source,
+        exclude_source, patch_lesson, patch_publish,
+    )
+
+    lid = create_lesson({"topic": "试点课题（pilot）"})["lesson_id"]
+    assert get_lesson(lid)["topic"] == "试点课题（pilot）"
+    assert any(x["id"] == lid for x in list_lessons()["lessons"])
+    print("[13] 课题创建 + 查询 + 列表 OK")
+
+    patch_lesson(lid, {"topic": "试点课题 v2", "description": "desc"})
+    row = get_lesson(lid)
+    assert row["topic"] == "试点课题 v2" and row["description"] == "desc"
+    try:  # 无 approved 产物 → 拒绝上架（spec: product-review-gate）
+        patch_publish(lid, {"is_published": True})
+        raise AssertionError("无 approved 产物应拒绝上架")
+    except HTTPException as e:
+        assert e.status_code == 400
+    print("[14] 课题编辑 + 上架前置校验 OK")
+
+    src = create_custom_source(lid, {"title": "自备素材", "text": "正文内容", "authority_level": 2})
+    assert list_sources(lid)["candidates"][0]["id"] == src["id"]
+    exclude_source(lid, src["id"], {"excluded": True})
+    assert list_excluded_sources(lid)["excluded"][0]["id"] == src["id"]
+    exclude_source(lid, src["id"], {"excluded": False})
+    assert not list_excluded_sources(lid)["excluded"]
+    print("[15] 素材：自备落库 + 列表 + 剔除/恢复 OK")
+
+    published = catalog_endpoint(Response())["packages"]
+    assert published == [] or all(p["lesson_id"] != lid for p in published)
+    print(f"[16] 公开目录 OK（当前上架 {len(published)} 包，未上架课件不可见）")
+
+    delete_lesson(lid)
+    assert cb_client.select("lessons", filters={"id": f"eq.{lid}"}) == []
+    assert cb_client.select("sources", filters={"lesson_id": f"eq.{lid}"}) == []
+    print("[17] 课题级联删除 OK（lessons+sources 均清）")
     return 0
 
 

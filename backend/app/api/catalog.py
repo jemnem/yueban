@@ -3,10 +3,14 @@
 from fastapi import APIRouter, Response
 from sqlalchemy import func, or_, select
 
+from ..config import settings
 from ..db import SessionLocal
 from ..models import Lesson
 
 router = APIRouter(prefix="/api/catalog", tags=["catalog"])
+
+# ORM 对象与 REST dict 双形态读取（cloudbase 驱动下 catalog 行是 dict）
+_get = lambda obj, key: obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
 
 
 def _inquiry_card_counts(lesson_ids: list[str]) -> dict[str, int]:
@@ -43,9 +47,10 @@ def _hook(desc: str, limit: int = 100) -> str:
     return out or desc[:limit]
 
 
-def _pkg_card(lesson: Lesson, analyses_count: dict[str, int]) -> dict:
-    """卡片墙字段白名单：题名/时代/钩子/标签（题材占位·时长·抉择数·推演密度）/四折可用性"""
-    script = lesson.script_json or {}
+def _pkg_card(lesson, analyses_count: dict[str, int]) -> dict:
+    """卡片墙字段白名单：题名/时代/钩子/标签（题材占位·时长·抉择数·推演密度）/四折可用性
+    lesson 为 ORM 对象（SQLA 路径）或 REST dict（cloudbase 路径），用 _get 双形态读取。"""
+    script = _get(lesson, "script_json") or {}
     meta = script.get("meta") or {}
     acts = script.get("acts") or []
     # 抉择数与时长按单角色剧情线（每角色一条专属线，取最长线）
@@ -62,10 +67,10 @@ def _pkg_card(lesson: Lesson, analyses_count: dict[str, int]) -> dict:
                 infer += 1
     n_acts = max(lines.values()) if lines else 0
     return {
-        "lesson_id": lesson.id,
-        "title": lesson.topic,
+        "lesson_id": _get(lesson, "id"),
+        "title": _get(lesson, "topic"),
         "era": meta.get("era_note") or "",
-        "hook": _hook(lesson.description or ""),  # 主题级描述（不取剧本杀 intro，避免产物叙事混入主题卡片）
+        "hook": _hook(_get(lesson, "description") or ""),  # 主题级描述（不取剧本杀 intro，避免产物叙事混入主题卡片）
         "tags": {
             "subject": "",  # 题材轴：V0.1 无结构化字段，留空由前端按时代展示
             "minutes": max(1, round(n_acts * _SECONDS_PER_ACT / 60)),
@@ -73,10 +78,10 @@ def _pkg_card(lesson: Lesson, analyses_count: dict[str, int]) -> dict:
             "infer_density": round(infer / all_choices, 2) if all_choices else 0,
         },
         "folds": {  # 四折可用性：折一必备，折二三四按各产物 ready
-            "script": (lesson.script_status or "") == "approved",
-            "sandbox": (lesson.sandbox_status or "") == "approved",
-            "content": (lesson.status or "") == "approved" and bool(lesson.content_json),
-            "inquiry": (lesson.inquiry_status or "") == "approved" and analyses_count.get(lesson.id, 0) > 0,
+            "script": (_get(lesson, "script_status") or "") == "approved",
+            "sandbox": (_get(lesson, "sandbox_status") or "") == "approved",
+            "content": (_get(lesson, "status") or "") == "approved" and bool(_get(lesson, "content_json")),
+            "inquiry": (_get(lesson, "inquiry_status") or "") == "approved" and analyses_count.get(_get(lesson, "id"), 0) > 0,
         },
         "price": "free",  # 数据期隐式免费（spec: player-entitlements）
     }
@@ -85,6 +90,11 @@ def _pkg_card(lesson: Lesson, analyses_count: dict[str, int]) -> dict:
 @router.get("")
 def catalog(response: Response) -> dict:
     response.headers["Cache-Control"] = "no-store"  # 上架状态/折可用性/描述随时变化
+    if settings.db_driver == "cloudbase":
+        from ..storage_cb import lessons as cb_lessons
+        rows = cb_lessons.published_cards()  # PostgREST or= 过滤 + published_at 倒序
+        counts = cb_lessons.approved_ai_counts([r["id"] for r in rows])  # RPC 聚合
+        return {"packages": [_pkg_card(r, counts) for r in rows]}
     with SessionLocal() as s:
         rows = s.scalars(
             select(Lesson)

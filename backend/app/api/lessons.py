@@ -6,6 +6,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from ..config import settings
 from ..config_store import get_config
 from ..db import SessionLocal
 from ..models import Artifact, GenerationTask, InquiryCard, Lesson, LlmUsage, PlaySession, Source, utcnow
@@ -18,11 +19,20 @@ def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _cb_lessons():
+    """cloudbase 驱动的 REST 存储层（延迟导入，SQLA 路径零开销）"""
+    from ..storage_cb import lessons as cb_lessons
+    return cb_lessons
+
+
 @router.post("", status_code=201)
 def create_lesson(body: dict):
     topic = (body or {}).get("topic", "").strip().rstrip("。.,，、！!？?；;：: ")
     if not topic:
         raise HTTPException(400, "topic 不能为空")
+    if settings.db_driver == "cloudbase":
+        row = _cb_lessons().insert(topic=topic, now=now())
+        return {"lesson_id": row["id"], "topic": row["topic"], "status": row["status"]}
     with SessionLocal() as s:
         lesson = Lesson(topic=topic, status="draft", created_at=now(), updated_at=now())
         s.add(lesson)
@@ -33,11 +43,24 @@ def create_lesson(body: dict):
 @router.get("")
 def list_lessons():
     """课件库列表（快照，不轮询）：created_at 倒序，上限 50 条并提示截断"""
+    def _item(r) -> dict:
+        g = lambda k: (r.get(k) if isinstance(r, dict) else getattr(r, k, None))  # noqa: E731 双形态读取
+        return {"id": g("id"), "topic": g("topic"), "description": g("description") or "",
+                "status": g("status"),
+                "sandbox_status": g("sandbox_status") or "draft",
+                "script_status": g("script_status") or "draft",
+                "inquiry_status": g("inquiry_status") or "draft",
+                "approved_count": sum(1 for f in ("status", "sandbox_status", "script_status", "inquiry_status")
+                                      if (g(f) or "") == "approved"),
+                "is_published": bool(g("is_published")), "created_at": g("created_at")}
+
+    if settings.db_driver == "cloudbase":
+        rows, total = _cb_lessons().list_recent(50)  # 总数走 RPC lesson_count
+        return {"lessons": [_item(r) for r in rows], "truncated": total > 50}
     with SessionLocal() as s:
         rows = s.scalars(select(Lesson).order_by(Lesson.created_at.desc()).limit(50)).all()
         total = s.scalar(select(func.count()).select_from(Lesson)) or 0
-        return {"lessons": [{"id": r.id, "topic": r.topic, "description": r.description or "", "status": r.status, "sandbox_status": r.sandbox_status or "draft", "script_status": r.script_status or "draft", "inquiry_status": r.inquiry_status or "draft", "approved_count": sum(1 for f in ("status", "sandbox_status", "script_status", "inquiry_status") if (getattr(r, f) or "") == "approved"), "is_published": bool(r.is_published), "created_at": r.created_at} for r in rows],
-                "truncated": total > 50}
+        return {"lessons": [_item(r) for r in rows], "truncated": total > 50}
 
 
 @router.patch("/{lesson_id}/publish")
@@ -45,6 +68,19 @@ def patch_publish(lesson_id: str, body: dict):
     """上架/下架（spec: public-catalog）：玩家可见 = is_published AND script_status=ready。
     上架校验至少一个产物 approved 才允许；下架即时生效（目录与游玩数据随之 404）。"""
     want = bool((body or {}).get("is_published"))
+    if settings.db_driver == "cloudbase":
+        cb = _cb_lessons()
+        row = cb.get(lesson_id)
+        if not row:
+            raise HTTPException(404, "课件不存在")
+        # spec: product-review-gate——≥1 个产物 approved 才可上架（content 产物=lessons.status 列）
+        if want and not any((row.get(f) or "") == "approved"
+                            for f in ("status", "sandbox_status", "script_status", "inquiry_status")):
+            raise HTTPException(400, "尚无任何产物通过审核（approved），不可上架")
+        patch = {"is_published": want, "published_at": now().isoformat() if want else None,
+                 "updated_at": now().isoformat()}
+        cb.update_fields(lesson_id, patch)
+        return {"lesson_id": lesson_id, "is_published": want, "published_at": patch["published_at"]}
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
         if not lesson:
@@ -69,6 +105,18 @@ def patch_lesson(lesson_id: str, body: dict):
     desc = None if desc is None else str(desc).strip()[:300]
     if not topic and desc is None:
         raise HTTPException(400, "topic 与 description 至少提供一项")
+    if settings.db_driver == "cloudbase":
+        cb = _cb_lessons()
+        if not cb.exists(lesson_id):
+            raise HTTPException(404, "课件不存在")
+        patch = {"updated_at": now().isoformat()}
+        if topic:
+            patch["topic"] = topic
+        if desc is not None:
+            patch["description"] = desc
+        cb.update_fields(lesson_id, patch)
+        row = cb.get(lesson_id)
+        return {"topic": row["topic"], "description": row.get("description")}
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
         if not lesson:
@@ -89,6 +137,16 @@ LESSON_CHILDREN = (Source, GenerationTask, Artifact, LlmUsage, PlaySession, Inqu
 @router.delete("/{lesson_id}")
 def delete_lesson(lesson_id: str):
     """级联删除课件及其关联记录；主流程或附属产物生成中拒绝（后台任务仍会写库）。分享功能已下线。"""
+    if settings.db_driver == "cloudbase":
+        cb = _cb_lessons()
+        row = cb.get(lesson_id)
+        if not row:
+            raise HTTPException(404, "课件不存在")
+        if any((row.get(c) or "") == "generating" for c in
+               ("status", "script_status", "sandbox_status", "inquiry_status")):
+            raise HTTPException(409, "课件或其附属产物正在生成中，稍后再删")
+        cb.delete_cascade(lesson_id)  # REST 逐表删除（DB 层 FK CASCADE 双保险）
+        return {"deleted": lesson_id}
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
         if not lesson:
@@ -105,6 +163,22 @@ def delete_lesson(lesson_id: str):
 
 @router.get("/{lesson_id}")
 def get_lesson(lesson_id: str):
+    if settings.db_driver == "cloudbase":
+        cb = _cb_lessons()
+        row = cb.get(lesson_id)
+        if not row:
+            raise HTTPException(404, "lesson 不存在")
+        return {
+            "lesson_id": row["id"],
+            "topic": row["topic"],
+            "description": row.get("description") or "",
+            "status": row["status"],
+            "sandbox_status": row.get("sandbox_status") or "draft",
+            "content": row.get("content_json"),
+            "updated_at": row["updated_at"],
+            "stages": [{"stage": t["stage"], "status": t["status"], "error": t["error"]}
+                       for t in cb.stages(lesson_id)],
+        }
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
         if not lesson:
@@ -133,48 +207,80 @@ def generate_description(lesson_id: str):
     """AI 生成主题描述（客观史实向，门户卡片/详情用）；覆盖已有值，管理后台可再编辑"""
     from ..agents import roles
 
-    with SessionLocal() as s:
-        lesson = s.get(Lesson, lesson_id)
-        if not lesson:
+    if settings.db_driver == "cloudbase":
+        cb = _cb_lessons()
+        row = cb.get(lesson_id)
+        if not row:
             raise HTTPException(404, "课件不存在")
         facts_text = "；".join(
-            f.get("text", "") for sec in (lesson.content_json or {}).get("sections") or []
+            f.get("text", "") for sec in (row.get("content_json") or {}).get("sections") or []
             for f in sec.get("fact") or [] if f.get("text")
         )
         if not facts_text:
             raise HTTPException(400, "课件无事实材料，请先生成课件内容")
-        topic = lesson.topic
+        topic = row["topic"]
+    else:
+        with SessionLocal() as s:
+            lesson = s.get(Lesson, lesson_id)
+            if not lesson:
+                raise HTTPException(404, "课件不存在")
+            facts_text = "；".join(
+                f.get("text", "") for sec in (lesson.content_json or {}).get("sections") or []
+                for f in sec.get("fact") or [] if f.get("text")
+            )
+            if not facts_text:
+                raise HTTPException(400, "课件无事实材料，请先生成课件内容")
+            topic = lesson.topic
     try:
         desc = roles.lesson_description(topic, facts_text)[:300]
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, f"描述生成失败: {e}")
-    with SessionLocal() as s:
-        lesson = s.get(Lesson, lesson_id)
-        lesson.description = desc
-        lesson.updated_at = now()
-        s.commit()
+    if settings.db_driver == "cloudbase":
+        _cb_lessons().update_fields(lesson_id, {"description": desc, "updated_at": now().isoformat()})
+    else:
+        with SessionLocal() as s:
+            lesson = s.get(Lesson, lesson_id)
+            lesson.description = desc
+            lesson.updated_at = now()
+            s.commit()
     return {"description": desc}
 
 
 @router.get("/{lesson_id}/sources")
 def list_sources(lesson_id: str):
     """已落库素材列表（只读，不消耗额度）——素材确认页恢复用"""
+    if settings.db_driver == "cloudbase":
+        cb = _cb_lessons()
+        if not cb.exists(lesson_id):
+            raise HTTPException(404, "lesson 不存在")
+        rows = cb.list_sources(lesson_id, excluded=False)
+        return {"candidates": [_source_item(r) for r in rows]}
     with SessionLocal() as s:
         if not s.get(Lesson, lesson_id):
             raise HTTPException(404, "lesson 不存在")
         rows = s.scalars(select(Source).where(Source.lesson_id == lesson_id, Source.excluded.is_(False)).order_by(Source.id)).all()
-        return {
-            "candidates": [
-                {"id": x.id, "title": x.title, "author": x.author, "url": x.url,
-                 "excerpt": x.excerpt[:120], "voteup": x.voteup, "authority_level": x.authority_level}
-                for x in rows
-            ]
-        }
+        return {"candidates": [_source_item(r) for r in rows]}
+
+
+def _source_item(r) -> dict:
+    """素材候选行白名单（ORM 对象 / REST dict 双形态）"""
+    g = lambda k: (r.get(k) if isinstance(r, dict) else getattr(r, k, None))  # noqa: E731
+    return {"id": g("id"), "title": g("title"), "author": g("author"), "url": g("url"),
+            "excerpt": (g("excerpt") or "")[:120], "voteup": g("voteup"),
+            "authority_level": g("authority_level")}
 
 
 @router.get("/{lesson_id}/sources/excluded")
 def list_excluded_sources(lesson_id: str):
     """已剔除素材列表（审阅中心「已剔除」折叠 + 恢复入口用）"""
+    if settings.db_driver == "cloudbase":
+        cb = _cb_lessons()
+        if not cb.exists(lesson_id):
+            raise HTTPException(404, "lesson 不存在")
+        rows = cb.list_sources(lesson_id, excluded=True)
+        return {"excluded": [{"id": r["id"], "title": r["title"], "author": r["author"],
+                              "authority_level": r["authority_level"], "url": r["url"]}
+                             for r in rows]}
     with SessionLocal() as s:
         if not s.get(Lesson, lesson_id):
             raise HTTPException(404, "lesson 不存在")
@@ -203,6 +309,16 @@ def create_custom_source(lesson_id: str, body: dict):
         raise HTTPException(400, "text 必填且不超过 20000 字")
     if not isinstance(authority, int) or not 1 <= authority <= 4:
         raise HTTPException(400, "authority_level 需为 1-4")
+    if settings.db_driver == "cloudbase":
+        cb = _cb_lessons()
+        if not cb.exists(lesson_id):
+            raise HTTPException(404, "课件不存在")
+        row = cb.insert_source({"lesson_id": lesson_id, "external_id": "", "url": "",
+                                "author": "教师自备", "title": title, "excerpt": text,
+                                "voteup": 0, "authority_level": authority,
+                                "content_hash": hashlib.sha256(text.encode()).hexdigest(),
+                                "excluded": False, "fetched_at": now().isoformat()})
+        return _source_item(row)
     with SessionLocal() as s:
         if not s.get(Lesson, lesson_id):
             raise HTTPException(404, "课件不存在")
@@ -221,6 +337,13 @@ def exclude_source(lesson_id: str, source_id: int, body: dict):
     """老师剔除素材（不删行，可恢复）：excluded 素材不进任何产物流水线与候选列表。
     重新纳入传 {"excluded": false}。剔除后建议调 acquire/recheck 更新覆盖度裁决。"""
     want = bool((body or {}).get("excluded", True))
+    if settings.db_driver == "cloudbase":
+        cb = _cb_lessons()
+        src = cb.get_source(source_id)
+        if not src or src["lesson_id"] != lesson_id:
+            raise HTTPException(404, "素材不存在")
+        cb.update_source(source_id, {"excluded": want})
+        return {"id": src["id"], "excluded": want}
     with SessionLocal() as s:
         src = s.get(Source, source_id)
         if not src or src.lesson_id != lesson_id:
@@ -235,12 +358,17 @@ def source_fulltext(lesson_id: str, source_id: int):
     """全文预览：知乎素材服务端抓取正文；失败或自定义素材回退全量摘录（DB 存的 excerpt 即最长文本）"""
     from ..tools import zhihu_client
 
-    with SessionLocal() as s:
-        src = s.get(Source, source_id)
-        if not src or src.lesson_id != lesson_id:
+    if settings.db_driver == "cloudbase":
+        src = _cb_lessons().get_source(source_id)
+        if not src or src["lesson_id"] != lesson_id:
             raise HTTPException(404, "素材不存在")
-        excerpt = src.excerpt
-        url = src.url
+        excerpt, url = src["excerpt"], src["url"]
+    else:
+        with SessionLocal() as s:
+            src = s.get(Source, source_id)
+            if not src or src.lesson_id != lesson_id:
+                raise HTTPException(404, "素材不存在")
+            excerpt, url = src.excerpt, src.url
     if not url:
         return {"content": excerpt, "fallback": True}
     try:
@@ -263,6 +391,8 @@ def acquire(lesson_id: str, background_tasks: BackgroundTasks, body: dict | None
         raise HTTPException(400, "model 需为 fast 或 thinking")
     # 事实缺口定向补采：按缺失维度追加检索（工作台缺口徽标直达）
     focus_dims = [x for x in (body.get("focus_dims") or []) if isinstance(x, str)][:7]
+    if settings.db_driver == "cloudbase":
+        _cb_lessons().assert_pipeline_ready()  # 采集编排依赖 pipeline（B4/B5 迁移）
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
         if not lesson:
@@ -337,6 +467,8 @@ def extract_fact_base(lesson_id: str, background_tasks: BackgroundTasks):
     from ..pipeline.facts import mark_failed, run_extraction
     from ..pipeline.materials import any_generating, collecting, count_sources
 
+    if settings.db_driver == "cloudbase":
+        _cb_lessons().assert_pipeline_ready()  # 事实抽取依赖 pipeline（B4/B5 迁移）
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
         if not lesson:
@@ -375,6 +507,8 @@ def extract_fact_base(lesson_id: str, background_tasks: BackgroundTasks):
 def generate(lesson_id: str, background_tasks: BackgroundTasks, body: dict | None = None):
     raw = (body or {}).get("source_ids")
     source_ids = [x for x in raw if isinstance(x, int)] if isinstance(raw, list) else None
+    if settings.db_driver == "cloudbase":
+        _cb_lessons().assert_pipeline_ready()  # 主流程生成依赖 pipeline（B4/B5 迁移）
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
         if not lesson:
@@ -447,6 +581,8 @@ def regenerate_section(lesson_id: str, no: str):
     from ..agents import roles
     from ..pipeline.checks import filter_by_era, language_check
 
+    if settings.db_driver == "cloudbase":
+        _cb_lessons().assert_pipeline_ready()  # 单屏重生成依赖 pipeline checks（B4/B5 迁移）
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
         if not lesson or lesson.status != "approved" or not lesson.content_json:  # spec: product-review-gate 值域
