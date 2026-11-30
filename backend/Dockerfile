@@ -13,6 +13,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY alembic.ini ./
 COPY alembic ./alembic
 COPY app ./app
+COPY entrypoint.sh ./
+RUN chmod +x /app/entrypoint.sh
 
 # 云托管通过 PORT 注入监听端口（本地缺省 8000）
 ENV PORT=8000
