@@ -975,3 +975,59 @@ def test_llm_record_dispatch_cloudbase(monkeypatch):
                         lambda agent, lid, u: called.update(agent=agent, lid=lid, u=u))
     llm_client._record("fact_extract", "lesson-1", {"prompt_tokens": 1})
     assert called == {"agent": "fact_extract", "lid": "lesson-1", "u": {"prompt_tokens": 1}}
+
+
+# ---------- 原子抢占过滤器语法（回归：or= 前缀重复致 PostgREST 400 → 全产物 500） ----------
+
+@pytest.mark.parametrize("mod,func", [
+    ("app.api.sandbox", "generate_sandbox"),
+    ("app.api.script", "generate_script"),
+    ("app.api.inquiry", "generate_inquiry"),
+])
+def test_claim_filter_or_syntax(monkeypatch, mod, func):
+    """cloudbase 轨抢占的 or 过滤值必须以 ( 开头，不得带 or= 前缀（DuplicoValue→400）"""
+    import importlib
+
+    from app.storage_cb import client as cb_client
+
+    m = importlib.import_module(mod)
+    endpoint = getattr(m, func)
+    captured = {}
+
+    def fake_update(table, *, filters, payload):
+        captured["filters"] = filters
+        return [{"id": "lesson-x"}]  # 模拟命中（抢占成功）
+
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    monkeypatch.setattr(cb_client, "update", fake_update)
+    # store.get_lesson 走 REST 会触网：抢占了就直接 409/继续，无需 lesson 详情？
+    # 为避免触网，把 store.get_lesson 也 mock 掉
+    import app.pipeline.store as store_mod
+
+    monkeypatch.setattr(store_mod, "get_lesson", lambda lid: {"id": lid, "topic": "t"})
+    # collecting/count_sources/reset_stages 也在请求路径上：一并 mock 掉触网点
+    import app.pipeline.materials as materials_mod
+
+    monkeypatch.setattr(materials_mod, "count_sources", lambda lid: 10)
+    monkeypatch.setattr(materials_mod, "collecting", lambda lid: False)
+    if func == "generate_inquiry":
+        # inquiry 端点可能有额外前置（如材料检查），失败时按其依赖再 mock
+        pass
+    import app.pipeline.runner as runner_mod
+
+    monkeypatch.setattr(runner_mod, "reset_stages", lambda *a, **k: None)
+
+    class _BG:
+        tasks = []
+
+        def add_task(self, f, *a, **k):
+            self.tasks.append(f)
+
+    from fastapi import BackgroundTasks
+
+    r = endpoint("lesson-x", BackgroundTasks())
+    assert r["accepted"] is True
+    f = captured["filters"]
+    assert f["id"] == "eq.lesson-x"
+    or_val = f["or"]
+    assert or_val.startswith("(") and "or=" not in or_val

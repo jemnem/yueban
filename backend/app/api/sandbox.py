@@ -33,7 +33,7 @@ def generate_sandbox(lesson_id: str, background_tasks: BackgroundTasks):
         claimed = bool(client.update(
             "lessons",
             filters={"id": f"eq.{lesson_id}",
-                     "or": "or=(sandbox_status.neq.generating,sandbox_status.is.null)"},
+                     "or": "(sandbox_status.neq.generating,sandbox_status.is.null)"},
             payload={"sandbox_status": "generating"}))
     else:
         with SessionLocal() as s:

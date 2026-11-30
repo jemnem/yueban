@@ -52,7 +52,7 @@ def generate_inquiry(lesson_id: str, background_tasks: BackgroundTasks):
         claimed = bool(client.update(
             "lessons",
             filters={"id": f"eq.{lesson_id}",
-                     "or": "or=(inquiry_status.neq.generating,inquiry_status.is.null)"},
+                     "or": "(inquiry_status.neq.generating,inquiry_status.is.null)"},
             payload={"inquiry_status": "generating"}))
     else:
         with SessionLocal() as s:

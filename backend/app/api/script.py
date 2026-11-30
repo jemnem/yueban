@@ -70,7 +70,7 @@ def generate_script(lesson_id: str, background_tasks: BackgroundTasks):
         claimed = bool(client.update(
             "lessons",
             filters={"id": f"eq.{lesson_id}",
-                     "or": "or=(script_status.neq.generating,script_status.is.null)"},
+                     "or": "(script_status.neq.generating,script_status.is.null)"},
             payload={"script_status": "generating"}))
     else:
         with SessionLocal() as s:
