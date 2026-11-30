@@ -3,8 +3,9 @@
 # 用法：./ctl.sh {start|stop|restart|status} [backend|frontend|portal|all]（缺省 all）
 # 说明：后端 uvicorn :8001（backend/.venv，管理端与门户共用同一实例；PG 存储见 docker-compose.yml）；
 #       管理端前端 vite :5173 与门户 vite :5174（dev）的 /api 均代理到 8001；
-#       启动前置：docker compose up -d db（PostgreSQL，backend/.env 的 DATABASE_URL 指向它），
-#       backend 启动前自动执行 alembic upgrade head（schema 迁移是部署步骤，不在 uvicorn 生命周期内）。
+#       启动前置：DB_DRIVER=sqlalchemy（默认）时需 docker compose up -d db（本地 PG），
+#       backend 启动前自动执行 alembic upgrade head（schema 迁移是部署步骤，不在 uvicorn 生命周期内）；
+#       DB_DRIVER=cloudbase 时走 CloudBase HTTP 网关，schema 归 cloudbase/migrations，无需本地库。
 #       上线若改用构建产物，把 FRONTEND_CMD 换成 `npm run preview -- --port 5173 --host` 即可。
 set -u
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -19,7 +20,18 @@ PORTAL_PID_FILE="$LOG_DIR/portal.pid"
 # start_one 经 bash -c 重放函数体，这几个变量必须对子进程可见
 export ROOT BACKEND_PORT FRONTEND_PORT PORTAL_PORT
 
-backend_cmd()  { cd "$ROOT/backend" && .venv/bin/alembic upgrade head && exec .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port "$BACKEND_PORT"; }
+backend_cmd()  {
+  cd "$ROOT/backend" || exit 1
+  # Alembic 只服务直连轨（TCP 可达的 PG，迁移是部署步骤不在 uvicorn 生命周期内）；
+  # DB_DRIVER=cloudbase 时 schema 由 cloudbase/migrations 管理（网关无法跑 DDL），
+  # 跳过 alembic —— 否则启动会因本地 PG 不在场而失败（cloudbase 轨本不依赖它）
+  local driver
+  driver=$(grep -E '^DB_DRIVER=' .env 2>/dev/null | tail -1 | cut -d= -f2- | sed -E 's/[[:space:]]*#.*//; s/[[:space:]]+$//')
+  if [ "$driver" != "cloudbase" ]; then
+    .venv/bin/alembic upgrade head || exit 1
+  fi
+  exec .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port "$BACKEND_PORT"
+}
 frontend_cmd() { cd "$ROOT/frontend" && exec npm run dev -- --port "$FRONTEND_PORT" --host; }
 portal_cmd()   { cd "$ROOT/portal" && exec npm run dev -- --port "$PORTAL_PORT" --host; }
 
