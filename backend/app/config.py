@@ -9,8 +9,18 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 class Settings(BaseSettings):
-    # 数据库（POC: SQLite WAL；V1 迁 PG 只改此串）
-    database_url: str = ""  # 必填：postgresql+psycopg://...（backend/.env）；SQLite 已退役（postgres-storage）
+    # 数据库运行时连接串（Supabase 走 session pooler：5432，用户 postgres.[PROJECT-REF]）
+    database_url: str = ""
+
+    # 迁移专用直连串（Supabase Direct connection：5432，用户 postgres）。
+    # Alembic 需要会话级能力（DDL / advisory lock / prepared statement），不能走 transaction pooler。
+    # 留空则回退到 database_url（本地开发 / 独立 PG 无需配置）。
+    database_url_migrate: str = ""
+
+    @property
+    def migrate_url(self) -> str:
+        """Alembic 使用的连接串：优先 migrate 直连，缺省回退运行时串。"""
+        return self.database_url_migrate or self.database_url
 
     # CORS：允许的前端来源，逗号分隔（默认管理端 5173 + 门户 5174 的 dev server）
     cors_origins: str = "http://localhost:5173,http://localhost:5174"

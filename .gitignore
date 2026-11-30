@@ -37,6 +37,7 @@ screens/
 .screenshots/
 prototypes/
 .opencode/
+.workbuddy/
 
 # ---------- 系统 ----------
 .DS_Store

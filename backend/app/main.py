@@ -3,7 +3,7 @@ from datetime import timedelta
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import case, or_, select, update
+from sqlalchemy import case, or_, select, text, update
 
 from .api.deps import require_admin
 from .config import BASE_DIR, settings
@@ -47,6 +47,14 @@ app.include_router(catalog_router)
 app.include_router(play_router)
 # 知乎 OAuth（P1 功能位）：start/callback/logout 公开（spec: zhihu-oauth）
 app.include_router(oauth_router)
+
+
+@app.get("/healthz", include_in_schema=False)
+def healthz() -> dict[str, str]:
+    """云托管健康检查：确认进程存活且数据库可达（不挂登录墙）。"""
+    with SessionLocal() as s:
+        s.execute(text("SELECT 1"))
+    return {"status": "ok"}
 
 
 @app.on_event("startup")

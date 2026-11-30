@@ -28,7 +28,8 @@ def init_db() -> None:
     from alembic.config import Config
 
     cfg = Config(str(BASE_DIR / "alembic.ini"))
-    cfg.set_main_option("sqlalchemy.url", settings.database_url)
+    # 迁移走 migrate_url（DATABASE_URL_MIGRATE 直连，缺省回退运行时串）
+    cfg.set_main_option("sqlalchemy.url", settings.migrate_url)
     try:
         command.upgrade(cfg, "head")
     except Exception as e:  # noqa: BLE001

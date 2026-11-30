@@ -1,4 +1,4 @@
-"""Alembic 迁移环境：URL 来自 DATABASE_URL（.env/config），metadata 来自 app.models.Base"""
+"""Alembic 迁移环境：URL 优先来自 DATABASE_URL_MIGRATE（直连），缺省回退 DATABASE_URL；metadata 来自 app.models.Base"""
 from logging.config import fileConfig
 
 from sqlalchemy import pool
@@ -9,7 +9,9 @@ from app.config import settings
 from app.models import Base  # noqa: F401  target_metadata 需要 import 触发表注册
 
 config = context.config
-config.set_main_option("sqlalchemy.url", settings.database_url)
+# 迁移必须走直连（Supabase Direct connection）：session pooler 也能跑 DDL，
+# 但 transaction pooler 不支持 prepared statement / advisory lock，Alembic 会失败。
+config.set_main_option("sqlalchemy.url", settings.migrate_url)
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
