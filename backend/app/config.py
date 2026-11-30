@@ -22,6 +22,17 @@ class Settings(BaseSettings):
         """Alembic 使用的连接串：优先 migrate 直连，缺省回退运行时串。"""
         return self.database_url_migrate or self.database_url
 
+    # CloudBase PG（feature/cloudbase-pg，路线 A）：SHARED 实例无 TCP 直连，
+    # 已迁移的存储走 HTTP 网关（PostgREST 兼容 REST）；未迁移部分仍走 DATABASE_URL。
+    cloudbase_env_id: str = ""      # 如 yueban-history-xxxx（不含域名）
+    cloudbase_api_key: str = ""     # service_role API Key：绕过 RLS，仅限后端，不入库不进前端
+    db_driver: str = "sqlalchemy"   # sqlalchemy=默认全量直连 | cloudbase=已迁移表走 HTTP 网关
+
+    @property
+    def cloudbase_rdb_base_url(self) -> str:
+        """CloudBase PG REST 网关基址（PostgREST 兼容，契约见 cloudbase/migrations/README.md）"""
+        return f"https://{self.cloudbase_env_id}.api.tcloudbasegateway.com/v1/rdb/rest"
+
     # CORS：允许的前端来源，逗号分隔（默认管理端 5173 + 门户 5174 的 dev server）
     cors_origins: str = "http://localhost:5173,http://localhost:5174"
 

@@ -35,6 +35,37 @@ def _get_fernet() -> Fernet:
     return _fernet
 
 
+def _rest_store():
+    """cloudbase 驱动后端（延迟导入：sqlalchemy 驱动下不加载 httpx）"""
+    from .storage_cb import settings_store
+
+    return settings_store
+
+
+def _get_db_value(key: str) -> str | None:
+    """DB 覆盖值原始密文/明文（按 db_driver 分发；feature/cloudbase-pg）"""
+    if settings.db_driver == "cloudbase":
+        return _rest_store().get_setting(key)
+    with SessionLocal() as s:
+        row = s.get(AppSetting, key)
+        return row.value if row else None
+
+
+def _set_db_value(key: str, value: str | None) -> None:
+    """写/删 DB 覆盖值（value=None 删行；按 db_driver 分发）"""
+    if settings.db_driver == "cloudbase":
+        _rest_store().set_setting(key, value)
+        return
+    with SessionLocal() as s:
+        if value is None:
+            row = s.get(AppSetting, key)
+            if row:
+                s.delete(row)
+        else:
+            _upsert(s, key, value)
+        s.commit()
+
+
 def _upsert(s: Session, key: str, value: str) -> None:
     row = s.get(AppSetting, key)
     if row:
@@ -51,9 +82,7 @@ def get_config(key: str):
     env_val = getattr(settings, key)
     if key not in INT_KEYS and env_val:
         return env_val  # env 覆盖：运维通过 .env 强制指定（调试/管理）
-    with SessionLocal() as s:
-        row = s.get(AppSetting, key)
-        raw = row.value if row else None
+    raw = _get_db_value(key)
     if raw is None:
         return int(env_val) if key in INT_KEYS else env_val
     if key in SECRET_KEYS:
@@ -65,13 +94,9 @@ def set_config(key: str, value) -> None:
     """写入覆盖值（密钥加密、int 存字符串）；value=None 删行 → 回落 env 默认。"""
     if key not in CONFIG_KEYS:
         raise KeyError(key)
-    with SessionLocal() as s:
-        if value is None:
-            row = s.get(AppSetting, key)
-            if row:
-                s.delete(row)
-        elif key in SECRET_KEYS:
-            _upsert(s, key, _get_fernet().encrypt(value.encode()).decode())
-        else:
-            _upsert(s, key, str(value))
-        s.commit()
+    if value is None:
+        _set_db_value(key, None)
+    elif key in SECRET_KEYS:
+        _set_db_value(key, _get_fernet().encrypt(value.encode()).decode())
+    else:
+        _set_db_value(key, str(value))
