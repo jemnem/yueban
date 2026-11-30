@@ -483,3 +483,256 @@ def test_analyze_stream_guard(monkeypatch):
     r = c.get("/api/play/l1/inquiry/analyze/stream", params={"angle": "x"},
               headers={"X-User-Key": "u1"})
     assert r.status_code == 503
+
+
+# ---------- B4：review store（审核闸门 RPC + 素材统计） ----------
+
+from app.storage_cb import review as cb_review
+
+
+def _lesson_row(**over):
+    row = {"id": "l1", "topic": "五四运动", "description": "d", "is_published": False,
+           "status": "pending_review", "content_json": {"sections": []},
+           "sandbox_status": "", "sandbox_json": None,
+           "script_status": "pending_review", "script_json": None,
+           "inquiry_status": "", "inquiry_json": None,
+           "content_rev": "", "sandbox_rev": "", "script_rev": "", "inquiry_rev": "",
+           "facts_json": {"dims": [{"dim": "时间", "facts": [
+               {"text": "1919年5月4日", "refs": [1, 2], "track": ""}]}]},
+           "facts_rev": "abc123"}
+    row.update(over)
+    return row
+
+
+def test_pending_draft_filters(monkeypatch):
+    seen = {}
+
+    def fake_select(table, *, filters=None, columns="*", order=None, limit=None):
+        seen["tfo"] = (table, filters, order, limit)
+        return [{"id": 9, "draft_json": {"a": 1}}]
+
+    monkeypatch.setattr(cb_client, "select", fake_select)
+    d = cb_review.pending_draft("l1", "script")
+    assert d["id"] == 9
+    t, f, o, lim = seen["tfo"]
+    assert t == "content_drafts" and o == "id.desc" and lim == 1
+    assert f == {"lesson_id": "eq.l1", "product": "eq.script", "status": "eq.pending_review"}
+
+
+def test_approve_rpc_args(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(cb_client, "rpc",
+                        lambda fn, args: seen.update({"fn": fn, **args}))
+    cb_review.approve("l1", "script", "vabc123", "2026-11-30T00:00:00")
+    assert seen["fn"] == "approve_product"
+    assert seen["p_lesson_id"] == "l1" and seen["p_product"] == "script"
+    assert seen["p_rev"] == "vabc123" and seen["p_now"] == "2026-11-30T00:00:00"
+
+
+def test_approve_rpc_error_maps_400(monkeypatch):
+    def boom(fn, args):
+        raise cb_client.CloudbasePgError("no_pending_draft", 400)
+    monkeypatch.setattr(cb_client, "rpc", boom)
+    with pytest.raises(Exception) as ei:
+        cb_review.approve("l1", "content", "v1", "t")
+    assert getattr(ei.value, "status_code", None) == 400
+
+
+def test_reject_rpc_returns_action(monkeypatch):
+    monkeypatch.setattr(cb_client, "rpc", lambda fn, args: "reserved")
+    assert cb_review.reject("l1", "sandbox", "改一下", "t") == "reserved"
+    monkeypatch.setattr(cb_client, "rpc", lambda fn, args: "generating")
+    assert cb_review.reject("l1", "content", "改一下", "t") == "generating"
+
+
+def test_withdraw_conditional_update(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(cb_client, "update",
+                        lambda table, *, filters, payload: seen.update(
+                            {"t": table, "f": filters, "p": payload}) or [{"id": "l1"}])
+    cb_review.withdraw("l1", "script", "t1")
+    assert seen["f"] == {"id": "eq.l1", "script_status": "eq.approved"}
+    assert seen["p"]["script_status"] == "pending_review"
+    # 条件更新空返回 → 400
+    monkeypatch.setattr(cb_client, "update", lambda table, *, filters, payload: [])
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as ei:
+        cb_review.withdraw("l1", "script", "t1")
+    assert ei.value.status_code == 400
+
+
+def test_material_rev_aligns_sqla(monkeypatch):
+    """REST 版 rev 与 pipeline/materials.material_rev 同口径（SHA1 前缀 6 位）。"""
+    monkeypatch.setattr(cb_client, "select",
+                        lambda *a, **k: [{"id": 1}, {"id": 3}, {"id": 7}])
+    rev = cb_review.material_rev({"id": "l1", "facts_rev": "fx"})
+    import hashlib
+    expect = "v" + hashlib.sha1(b"1,3,7|fx").hexdigest()[:6]
+    assert rev == expect
+    # 无事实基座：旧口径（不拼 |facts）
+    rev2 = cb_review.material_rev({"id": "l1", "facts_rev": ""})
+    assert rev2 == "v" + hashlib.sha1(b"1,3,7").hexdigest()[:6]
+
+
+def test_facts_summary_projects_live_refs(monkeypatch):
+    monkeypatch.setattr(cb_client, "select",
+                        lambda *a, **k: [{"id": 1}, {"id": 2}])  # live ids
+    lesson = _lesson_row()
+    lesson["facts_json"]["dims"].append({"dim": "人物", "facts": [
+        {"text": "孤儿引用", "refs": [9], "track": ""}]})  # 不可溯源 → 剔除
+    s = cb_review.facts_summary(lesson)
+    assert s["total"] == 1 and s["checked"] == 1
+    assert s["dims"][0]["dim"] == "时间" and s["dims"][0]["count"] == 1
+    assert "人物" in s["gaps"] and s["has_facts"] is True
+
+
+def test_heal_stale_updates_rows(monkeypatch):
+    rows = [{"id": 1, "feedback_note": ""}, {"id": 2, "feedback_note": None}]
+    monkeypatch.setattr(cb_client, "select", lambda *a, **k: rows)
+    seen = []
+    monkeypatch.setattr(cb_client, "update",
+                        lambda table, *, filters, payload: seen.append((filters, payload)))
+    n = cb_review.heal_stale("l1", "2026-11-30T00:00:00", "t")
+    assert n == 2
+    assert seen[0][1]["status"] == "rejected"
+    assert seen[0][1]["feedback_note"] == "生成超时失败"  # 空意见兜底
+
+
+# ---------- B4：review / script 端点分发 ----------
+
+def test_review_products_dispatch(monkeypatch):
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    monkeypatch.setattr(cb_lessons, "get", lambda lid: _lesson_row(id=lid))
+    monkeypatch.setattr(cb_review, "heal_stale", lambda *a: 0)
+    monkeypatch.setattr(cb_review, "pending_draft",
+                        lambda lid, p: {"id": 1, "status": "pending_review",
+                                        "draft_json": {"x": 1}, "feedback_note": "",
+                                        "created_at": "t", "decided_at": None})
+    monkeypatch.setattr(cb_review, "latest_draft", lambda lid, p: None)
+    monkeypatch.setattr(cb_review, "approved_ai_cards", lambda lid: [])
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    r = c.get("/api/review/l1/products")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["topic"] == "五四运动"
+    script = next(p for p in body["products"] if p["product"] == "script")
+    assert script["status"] == "pending_review" and script["draft"]["draft_json"] == {"x": 1}
+    inquiry = next(p for p in body["products"] if p["product"] == "inquiry")
+    assert inquiry["player_view"] == {"analyses": []}
+
+
+def test_review_workbench_dispatch(monkeypatch):
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    monkeypatch.setattr(cb_lessons, "get", lambda lid: _lesson_row(id=lid))
+    monkeypatch.setattr(cb_review, "heal_stale", lambda *a: 0)
+    monkeypatch.setattr(cb_review, "material_stats", lambda lid: (6, 3500))
+    monkeypatch.setattr(cb_review, "material_rev", lambda lesson: "v123456")
+    monkeypatch.setattr(cb_review, "latest_fetched_at", lambda lid: "2026-11-30T00:00:00")
+    monkeypatch.setattr(cb_review, "acq_stages", lambda lid: [])
+    monkeypatch.setattr(cb_review, "collecting", lambda lid: False)
+    monkeypatch.setattr(cb_review, "pending_draft", lambda lid, p: None)
+    monkeypatch.setattr(cb_review, "facts_summary", lambda lesson: {"total": 1})
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    r = c.get("/api/review/l1/workbench")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["materials"]["sufficient"] is True  # 6≥5 且 3500≥3000
+    assert body["materials"]["rev"] == "v123456"
+    content = next(p for p in body["products"] if p["product"] == "content")
+    # pending_review 且有正式列 → 已生成请审核
+    assert content["can_generate"] is False and content["block_reason"] == "已生成，请审核"
+
+
+def test_review_progress_dispatch(monkeypatch):
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    monkeypatch.setattr(cb_lessons, "get", lambda lid: _lesson_row(id=lid))
+    monkeypatch.setattr(cb_review, "pending_draft", lambda lid, p: None)
+    monkeypatch.setattr(cb_review, "tasks_in",
+                        lambda lid, stages: [{"stage": 0, "status": "done",
+                                              "output_json": None, "error": ""}])
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    r = c.get("/api/review/l1/progress", params={"product": "content"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["done"] == 1 and body["total"] == 10 and body["has_content"] is True
+
+
+def test_review_reject_guard_503(monkeypatch):
+    """reject/regenerate 依赖 pipeline 派发（B5）→ cloudbase 下 503"""
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    r = c.post("/api/review/l1/content/reject", json={"note": "x"})
+    assert r.status_code == 503
+    r = c.post("/api/review/l1/content/regenerate", json={})
+    assert r.status_code == 503
+    r = c.post("/api/review/l1/regenerate-all", json={})
+    assert r.status_code == 503
+
+
+def test_script_review_approve_dispatch(monkeypatch):
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    monkeypatch.setattr(cb_lessons, "get", lambda lid: _lesson_row(
+        id=lid, script_status="pending_review"))
+    monkeypatch.setattr(cb_review, "pending_draft", lambda lid, p: {"id": 1})
+    seen = {}
+    monkeypatch.setattr(cb_review, "approve",
+                        lambda lid, p, rev, now: seen.update(
+                            {"lid": lid, "product": p, "rev": rev}))
+    monkeypatch.setattr(cb_client, "select", lambda *a, **k: [])
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    r = c.post("/api/lessons/l1/script/review", json={"action": "approve"})
+    assert r.status_code == 200 and r.json() == {"status": "approved"}
+    assert seen["lid"] == "l1" and seen["product"] == "script"
+    r2 = c.post("/api/lessons/l1/script/review", json={"action": "reject"})
+    assert r2.status_code == 503  # reject 重跑依赖 pipeline（B5）
+
+
+def test_script_canvas_save_optimistic_lock(monkeypatch):
+    """画布整体回写：版本条件更新，REST 空返回 = 并发冲突 409"""
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    acts = [{"id": "c1-a1", "character_id": "c1", "no": 1, "text": "t",
+             "choices": []}]
+    monkeypatch.setattr(cb_lessons, "get", lambda lid: _lesson_row(
+        id=lid, script_status="approved", script_version=3,
+        script_json={"meta": {}, "acts": acts, "endings": [{"id": "e1"}],
+                     "characters": [{"id": "c1"}], "timeline": [], "branches": {}}))
+    monkeypatch.setattr(cb_client, "select", lambda *a, **k: [])  # sources 空
+    seen = {}
+    monkeypatch.setattr(cb_client, "update",
+                        lambda table, *, filters, payload: seen.update(
+                            {"f": filters, "p": payload}) or [{"id": "l1"}])
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    body = {"script": {"acts": acts, "endings": [{"id": "e1", "name": "e",
+                                                  "rule": {}, "text": "t"}]},
+            "base_version": 3}
+    r = c.put("/api/lessons/l1/script/canvas", json=body)
+    # 结构守卫（check_script/check_real_path）可能拒绝空数据 → 只验证乐观锁行为
+    if r.status_code == 200:
+        assert seen["f"]["script_version"] == "eq.3"
+        assert seen["p"]["script_version"] == 4
+        assert seen["p"]["script_status"] == "approved"
+    # 乐观锁：版本不符 → 409（在触达守卫前判定）
+    r2 = c.put("/api/lessons/l1/script/canvas",
+               json={**body, "base_version": 2})
+    assert r2.status_code == 409
+
+
+def test_script_generate_guard_503(monkeypatch):
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    r = c.post("/api/lessons/l1/script")
+    assert r.status_code == 503

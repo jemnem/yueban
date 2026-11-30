@@ -185,6 +185,118 @@ def main() -> int:
     assert r.status_code == 503  # inquiry_runner 未迁（B5），明确拒绝而非误触 SQLA
     print("[21] 深度观点读取 + analyze 守卫 503 OK")
 
+    # ---------- P2-B4：审核闸门（RPC 原子）+ 画布乐观锁 ----------
+    import secrets as _secrets
+    from datetime import timedelta as _td
+    admin_token = _secrets.token_hex(32)
+    cb_client.insert("admin_sessions", [{
+        "token": admin_token, "kind": "admin",
+        "created_at": utcnow().isoformat(),
+        "expires_at": (utcnow() + _td(days=1)).isoformat()}])
+    H = {"Authorization": f"Bearer {admin_token}"}
+    from datetime import timedelta as _td
+
+    from app.storage_cb import review as cb_review
+
+    # 审核面板 + 草稿视图（真实流程中 pipeline submit_draft 会置 pending_review）
+    cb_client.update("lessons", filters={"id": f"eq.{lid}"},
+                     payload={"status": "pending_review"})
+    did = cb_client.insert("content_drafts", [{
+        "lesson_id": lid, "product": "content", "status": "pending_review",
+        "draft_json": {"sections": [{"no": 1, "title": "新导读"}], "meta": {}}}])[0]["id"]
+    r = tc.get(f"/api/review/{lid}/products", headers=H)
+    assert r.status_code == 200
+    content = next(p for p in r.json()["products"] if p["product"] == "content")
+    assert content["status"] == "pending_review" and content["draft"]["id"] == did
+    assert content["formal_json"] == {"sections": []}  # 正式列未被草稿污染
+    print("[23] 审核面板 products OK（草稿视图 + 正式列隔离）")
+
+    # approve RPC：草稿原子切换正式列 + rev 盖章 + 草稿留档
+    before = utcnow()
+    r = tc.post(f"/api/review/{lid}/content/approve", headers=H)
+    assert r.status_code == 200 and r.json()["status"] == "approved"
+    row = cb_client.select("lessons", filters={"id": f"eq.{lid}"})[0]
+    assert row["status"] == "approved"
+    assert row["content_json"]["sections"][0]["title"] == "新导读"  # 草稿内容已切换
+    assert row["content_rev"].startswith("v")       # 素材版本盖章
+    d = cb_client.select("content_drafts", filters={"id": f"eq.{did}"})[0]
+    assert d["status"] == "approved" and d["decided_at"]
+    print("[24] approve RPC OK（草稿→正式列 + rev 盖章 + 草稿留档）")
+
+    # withdraw：approved → pending_review（正式内容保留）
+    r = tc.post(f"/api/review/{lid}/content/withdraw", headers=H)
+    assert r.status_code == 200 and r.json()["status"] == "pending_review"
+    row = cb_client.select("lessons", filters={"id": f"eq.{lid}"})[0]
+    assert row["status"] == "pending_review" and row["content_json"] is not None
+    try:  # 重复撤回 → 400（条件更新空返回）
+        cb_review.withdraw(lid, "content", utcnow().isoformat())
+        raise AssertionError("非 approved 撤回应 400")
+    except HTTPException as e:
+        assert e.status_code == 400
+    print("[25] withdraw OK（条件更新 + 重复撤回 400）")
+
+    # reject / regenerate / regenerate-all：pipeline 派发未迁（B5）→ 503
+    for path, payload in (
+            (f"/api/review/{lid}/content/reject", {"note": "x"}),
+            (f"/api/review/{lid}/content/regenerate", {}),
+            (f"/api/review/{lid}/regenerate-all", {})):
+        r = tc.post(path, json=payload, headers=H)
+        assert r.status_code == 503, f"{path} 应 503，得到 {r.status_code}"
+    print("[26] reject/regenerate 503 守卫 OK")
+
+    # heal_stale：超时预约草稿（created_at = 16 分钟前）→ 自愈 rejected
+    stale_did = cb_client.insert("content_drafts", [{
+        "lesson_id": lid, "product": "sandbox", "status": "pending_review",
+        "draft_json": None, "created_at": (before - _td(minutes=16)).isoformat()}])[0]["id"]
+    n = cb_review.heal_stale(lid, before.isoformat(), utcnow().isoformat())
+    assert n == 1
+    d = cb_client.select("content_drafts", filters={"id": f"eq.{stale_did}"})[0]
+    assert d["status"] == "rejected" and d["feedback_note"] == "生成超时失败"
+    print("[27] 预约草稿超时自愈 OK（heal_stale）")
+
+    # workbench 聚合（素材统计 + 事实摘要 + 产物门禁）
+    r = tc.get(f"/api/review/{lid}/workbench", headers=H)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["materials"]["count"] == 0  # 游玩试点课件无素材
+    assert body["materials"]["facts"]["total"] == 0
+    content = next(p for p in body["products"] if p["product"] == "content")
+    assert content["status"] == "pending_review"
+    assert content["can_generate"] is False and content["block_reason"] == "已生成，请审核"
+    r = tc.get(f"/api/review/{lid}/progress", params={"product": "content"}, headers=H)
+    assert r.status_code == 200 and r.json()["total"] == 10
+    print("[28] workbench + progress 聚合 OK")
+
+    # script 审核流：approve 分支走 approve RPC
+    sid = cb_client.insert("content_drafts", [{
+        "lesson_id": lid, "product": "script", "status": "pending_review",
+        "draft_json": {"meta": {"title": "新剧本"}, "acts": [], "endings": []}}])[0]["id"]
+    cb_client.update("lessons", filters={"id": f"eq.{lid}"},
+                     payload={"script_status": "pending_review"})
+    r = tc.post(f"/api/lessons/{lid}/script/review", json={"action": "approve"}, headers=H)
+    assert r.status_code == 200 and r.json() == {"status": "approved"}
+    row = cb_client.select("lessons", filters={"id": f"eq.{lid}"})[0]
+    assert row["script_status"] == "approved" and row["script_json"]["meta"]["title"] == "新剧本"
+    print("[29] script approve 分支 OK（RPC 原子切换）")
+
+    # 画布：乐观锁前置 409 + 结构守卫 400（kc 校验在 cloudbase 分支生效）
+    base_ver = row["script_version"] or 0
+    r = tc.put(f"/api/lessons/{lid}/script/canvas", json={
+        "script": {"acts": [], "endings": []}, "base_version": base_ver + 1}, headers=H)
+    assert r.status_code == 409  # 版本不符 → 冲突（先于结构校验判定）
+    r = tc.put(f"/api/lessons/{lid}/script/canvas", json={
+        "script": {"acts": [], "endings": []}, "base_version": base_ver}, headers=H)
+    assert r.status_code == 400  # 空 acts/endings → 数据不完整（fail closed）
+    # REST 条件更新即乐观锁机制：版本匹配可写、不匹配返回空
+    rows = cb_client.update("lessons", filters={
+        "id": f"eq.{lid}", "script_version": f"eq.{base_ver}"},
+        payload={"script_version": base_ver + 1})
+    assert rows and rows[0]["script_version"] == base_ver + 1
+    rows = cb_client.update("lessons", filters={
+        "id": f"eq.{lid}", "script_version": f"eq.{base_ver}"}, payload={"topic": "x"})
+    assert rows == []  # 版本已递增 → 空返回 = 冲突
+    print("[30] 画布乐观锁 OK（409 前置 + 校验 400 + 条件更新机制）")
+
     # 清理：lessons 删行（FK CASCADE 清 play_sessions/inquiry_cards）+ analyze 配额键
     delete_lesson(lid)
     cb_client.delete("quota_counters", filters={"key": "like.analyze:pilot-user:*"})

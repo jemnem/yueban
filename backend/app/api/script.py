@@ -7,11 +7,19 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import func, select, update
 
+from ..config import settings
 from ..db import SessionLocal
 from ..models import GenerationTask, Lesson, Source
 from .lessons import now as _now
 
 router = APIRouter(prefix="/api/lessons", tags=["script"])
+
+
+def _cb_review():
+    if settings.db_driver == "cloudbase":
+        from ..storage_cb import review as cb_review
+        return cb_review
+    return None
 
 _CANVAS_EDITABLE = ("approved", "failed")  # spec: product-review-gate：AI 初稿在草稿表只读预览，画布仅精修正式版（failed 且有 script_json = 恢复编辑）
 
@@ -41,6 +49,8 @@ def _lesson_sources(s, lesson_id: str) -> list[dict]:
 @router.post("/{lesson_id}/script", status_code=202)
 def generate_script(lesson_id: str, background_tasks: BackgroundTasks):
     """触发生成剧本杀（课件须 ready；生成中 409）"""
+    if _cb_review() is not None:
+        raise HTTPException(503, "剧本生成依赖流水线，CloudBase 驱动尚未迁移（B5）")
     from ..pipeline.runner import reset_stages
     from ..pipeline.script_runner import run_script_pipeline
 
@@ -81,6 +91,28 @@ def get_script(lesson_id: str):
     """剧本杀状态 + 数据（老师审核界面与前端轮询共用；status 由调用方判定学生可见性）。
     spec: product-review-gate——pending_review 时返回在途草稿内容（审核即审草稿）；
     approved/failed 返回正式 script_json。"""
+    cb = _cb_review()
+    if cb is not None:
+        from ..storage_cb.lessons import get as _get
+        lesson = _get(lesson_id)
+        if lesson is None:
+            raise HTTPException(404, "lesson 不存在")
+        status = lesson.get("script_status") or "draft"
+        script = lesson.get("script_json")
+        if status == "pending_review":
+            draft = cb.pending_draft(lesson_id, "script")
+            if draft is not None:
+                script = draft.get("draft_json")
+        tasks = cb.script_stages(lesson_id)
+        return {
+            "lesson_id": lesson_id,
+            "status": status,
+            "script": script,
+            "updated_at": lesson.get("updated_at"),
+            "script_version": lesson.get("script_version") or 0,
+            "stages": [{"stage": t.get("stage"), "status": t.get("status"),
+                        "error": t.get("error") or ""} for t in tasks],
+        }
     with SessionLocal() as s:
         lesson = _get_lesson(s, lesson_id)
         status = lesson.script_status or "draft"
@@ -117,11 +149,27 @@ def review_script(lesson_id: str, body: ReviewBody, background_tasks: Background
     reject → 草稿置 rejected 留档意见，以 note 为 feedback 后台重跑 S2-S4 产出全新草稿
     （1 次封顶：草稿带 review_rejected 标记再次 reject → failed，仅可手动重试）。
     正式内容全程不被修改——驳回的永远是草稿。前端轮询 GET /script 取进度。"""
-    from ..pipeline.product_gate import approve_draft, pending_draft, reject_draft
     from ..pipeline.script_runner import run_script_pipeline
 
     if body.action not in ("approve", "reject"):
         raise HTTPException(400, "action 需为 approve 或 reject")
+    cb = _cb_review()
+    if cb is not None:
+        from ..storage_cb.lessons import get as _get
+        lesson = _get(lesson_id)
+        if lesson is None:
+            raise HTTPException(404, "lesson 不存在")
+        draft = cb.pending_draft(lesson_id, "script")
+        if (lesson.get("script_status") or "") != "pending_review" or draft is None:
+            raise HTTPException(400, f"剧本不在待审核状态（当前 {lesson.get('script_status') or 'draft'}）")
+        if body.action == "approve":
+            from ..storage_cb.review import material_rev
+            cb.approve(lesson_id, "script", material_rev(lesson), _now().isoformat())
+            return {"status": "approved"}
+        # reject：封顶/重跑均依赖 pipeline（B5）
+        raise HTTPException(503, "剧本驳回重生成依赖流水线，CloudBase 驱动尚未迁移（B5）")
+    from ..pipeline.product_gate import approve_draft, pending_draft, reject_draft
+
     with SessionLocal() as s:
         lesson = _get_lesson(s, lesson_id)
         draft = pending_draft(s, lesson_id, "script")
@@ -167,6 +215,47 @@ def save_script_canvas(lesson_id: str, body: CanvasSaveBody):
     合并修订——pending_review 仅保留给「AI 初稿待过目」，学生不可见性由生成流与 is_published 把守）。"""
     from ..pipeline import script_checks as kc
 
+    cb = _cb_review()
+    if cb is not None:
+        from ..storage_cb import client as cb_client
+        from ..storage_cb.lessons import get as _get
+        from ..storage_cb.review import unexcluded_ids
+        lesson = _get(lesson_id)
+        if lesson is None:
+            raise HTTPException(404, "lesson 不存在")
+        st = lesson.get("script_status") or ""
+        if st not in _CANVAS_EDITABLE or not lesson.get("script_json"):
+            raise HTTPException(400, f"剧本未就绪，画布仅可编辑 approved/failed 的正式版剧本（当前 {st or 'draft'}）")
+        # 乐观锁：script_version 条件更新（REST 单语句，返回空 = 并发冲突）
+        if body.base_version is not None and body.base_version != (lesson.get("script_version") or 0):
+            raise HTTPException(409, "剧本已被其他操作更新，请刷新画布后再保存")
+        script = body.script or {}
+        if not script.get("acts") or not script.get("endings"):
+            raise HTTPException(400, "剧本数据不完整（缺 acts/endings）")
+        kc.ensure_act_ids(script.get("acts") or [])
+        timeline = kc.project_timeline(lesson.get("content_json"))
+        n_sources = len(unexcluded_ids(lesson_id))
+        issues = kc.check_script(script, timeline, n_sources)
+        if not issues:  # 正史路径保持（D6）：全史料选择沿 goto 走必须命中该角色 real 结局
+            ok, why = kc.check_real_path(script.get("acts") or [], script.get("endings") or [])
+            if not ok:
+                issues = [f"正史路径校验未通过: {why}"]
+        if issues:
+            raise HTTPException(400, {"issues": issues[:8], "warnings": []})
+        _, warnings = kc.check_branches(script.get("acts") or [], script.get("endings") or [])
+        new_version = (lesson.get("script_version") or 0) + 1
+        filters = {"id": f"eq.{lesson_id}"}
+        if body.base_version is not None:
+            filters["script_version"] = f"eq.{lesson.get('script_version') or 0}"
+        elif (body.base_updated_at and lesson.get("updated_at")
+              and body.base_updated_at != lesson.get("updated_at")):
+            raise HTTPException(409, "剧本已被其他操作更新，请刷新画布后再保存")
+        rows = cb_client.update("lessons", filters=filters, payload={
+            "script_json": script, "script_status": "approved",
+            "script_version": new_version, "updated_at": _now().isoformat()})
+        if not rows:
+            raise HTTPException(409, "剧本已被其他操作更新，请刷新画布后再保存")
+        return {"status": "approved", "warnings": warnings[:6], "script_version": new_version}
     with SessionLocal() as s:
         lesson = _canvas_lesson(s, lesson_id)
         # 乐观锁：优先 script_version（画布专用计数器，与流水线 bump 的 updated_at 解耦；
@@ -210,6 +299,30 @@ def draft_branch_act(lesson_id: str, body: DraftActBody):
     仅草案不落库；画布确认插入后随整体保存走全套校验。"""
     from ..agents import roles
     from ..pipeline import script_checks as kc
+
+    cb = _cb_review()
+    if cb is not None:
+        from ..storage_cb.lessons import get as _get, list_sources
+        lesson = _get(lesson_id)
+        if lesson is None:
+            raise HTTPException(404, "lesson 不存在")
+        st = lesson.get("script_status") or ""
+        script = lesson.get("script_json") or {}
+        if st not in _CANVAS_EDITABLE or not script:
+            raise HTTPException(400, f"剧本未就绪，画布仅可编辑 approved/failed 的正式版剧本（当前 {st or 'draft'}）")
+        acts = script.get("acts") or []
+        from_act = next((a for a in acts if kc.act_id(a) == body.from_act_id.strip()), None)
+        if not from_act:
+            raise HTTPException(404, "起点幕不存在")
+        character = next((c for c in script.get("characters") or []
+                          if c.get("id") == from_act.get("character_id")), None)
+        if not character:
+            raise HTTPException(400, "起点幕角色缺失")
+        intent = body.intent.strip()
+        if not intent:
+            raise HTTPException(400, "intent 不能为空")
+        sources = list_sources(lesson_id, excluded=False)  # 字段与 SQLA 投影一致
+        topic = lesson.get("topic") or ""
 
     with SessionLocal() as s:
         lesson = _canvas_lesson(s, lesson_id)

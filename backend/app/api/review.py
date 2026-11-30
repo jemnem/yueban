@@ -4,24 +4,34 @@ POST /api/review/{lesson_id}/{product}/approve     草稿原子切换为正式�
 POST /api/review/{lesson_id}/{product}/reject      草稿留档意见 → 以意见为 feedback 触发全新草稿
 
 不变式（design D3）：驳回对象永远是草稿；正式内容只被 approve 写入；
-同产物同时只允许一个 pending_review 草稿在途。"""
+同产物同时只允许一个 pending_review 草稿在途。
+cloudbase 驱动：approve/withdraw 走 RPC/条件更新（完整迁移）；reject/regenerate
+的派发依赖 pipeline（B5），统一 503 守卫。"""
 from datetime import timedelta
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Response
-from sqlalchemy import func, select
 from pydantic import BaseModel
+from sqlalchemy import func, select
 
+from ..config import settings
 from ..db import SessionLocal
 from ..models import ContentDraft, GenerationTask, InquiryCard, Lesson, Source, utcnow
 from ..pipeline.facts import facts_summary
 from ..pipeline.materials import (MIN_CHARS, MIN_SOURCES, any_generating, collecting,
-                                  material_rev, material_stats, material_sufficient)
+                                  material_sufficient, material_stats, material_rev)
 from ..pipeline.product_gate import (PRODUCT_FIELDS, PRODUCTS, REV_FIELDS, any_approved,
                                      approve_draft, _field, is_approved, latest_draft,
                                      pending_draft, reject_draft, stamp_material_rev,
                                      withdraw_product)
 
 router = APIRouter(prefix="/api/review", tags=["review"])
+
+
+def _cb_review():
+    if settings.db_driver == "cloudbase":
+        from ..storage_cb import review as cb_review
+        return cb_review
+    return None
 
 
 def _get_lesson(s, lesson_id: str) -> Lesson:
@@ -36,18 +46,52 @@ def _require_product(product: str) -> None:
         raise HTTPException(400, f"未知产物类型: {product}")
 
 
-def _draft_view(d: ContentDraft | None) -> dict | None:
+def _draft_view(d: ContentDraft | dict | None) -> dict | None:
     if d is None:
         return None
-    return {"id": d.id, "status": d.status, "draft_json": d.draft_json,
-            "feedback_note": d.feedback_note, "created_at": d.created_at,
-            "decided_at": d.decided_at}
+    return {"id": d["id"] if isinstance(d, dict) else d.id,
+            "status": d["status"] if isinstance(d, dict) else d.status,
+            "draft_json": d.get("draft_json") if isinstance(d, dict) else d.draft_json,
+            "feedback_note": (d.get("feedback_note") if isinstance(d, dict) else d.feedback_note),
+            "created_at": (d.get("created_at") if isinstance(d, dict) else d.created_at),
+            "decided_at": (d.get("decided_at") if isinstance(d, dict) else d.decided_at)}
 
 
 @router.get("/{lesson_id}/products")
 def review_products(lesson_id: str, response: Response = None) -> dict:
     """审核面板数据源：四产物状态徽标 + 正式版/草稿版内容（只读）。"""
     response.headers["Cache-Control"] = "no-store"  # 状态流转频繁，严禁缓存
+    cb = _cb_review()
+    if cb is not None:
+        from ..storage_cb.lessons import get as _get
+        lesson = _get(lesson_id)
+        if lesson is None:
+            raise HTTPException(404, "课件不存在")
+        now_iso = utcnow().isoformat()
+        cb.heal_stale(lesson_id, (utcnow() - timedelta(minutes=15)).isoformat(), now_iso)
+        items = []
+        for product in PRODUCTS:
+            status_col, json_col = PRODUCT_FIELDS[product]
+            item = {
+                "product": product,
+                "status": lesson.get(status_col) or "draft",
+                "formal_json": lesson.get(json_col),
+                "approved": (lesson.get(status_col) or "") == "approved",
+                "draft": _draft_view(cb.pending_draft(lesson_id, product)),
+                "latest": _draft_view(cb.latest_draft(lesson_id, product)),
+            }
+            if product == "inquiry":
+                # 玩家端（InquiryView）展示的是逐篇审核通过的 AI 观点，不是立场/证据卡原料
+                cards = cb.approved_ai_cards(lesson_id)
+                item["player_view"] = {"analyses": [{
+                    "card_id": c["id"], "angle": c["stance"], "title": c["claim"],
+                    "content": (c.get("evidence_json") or {}).get("content", ""),
+                } for c in cards]}
+            items.append(item)
+        return {"lesson_id": lesson["id"], "topic": lesson["topic"],
+                "is_published": bool(lesson.get("is_published")),
+                "any_approved": any((lesson.get(c[0]) or "") == "approved" for c in cb.PRODUCT_COLS.values()),
+                "products": items}
     with SessionLocal() as s:
         lesson = _get_lesson(s, lesson_id)
         # 预约超时自愈：重生成预约（draft_json=None）超过 15 分钟未履约（管线失败未清理）→ 标记失败
@@ -97,6 +141,83 @@ def review_workbench(lesson_id: str, response: Response = None) -> dict:
     此处把「底座 → 产物」的约束（素材条数、导读审核门禁、版本失配）一次性算好，
     前端只按 can_generate/block_reason 渲染，不再自己记规则。"""
     response.headers["Cache-Control"] = "no-store"
+    cb = _cb_review()
+    if cb is not None:
+        from ..storage_cb.lessons import get as _get
+        lesson = _get(lesson_id)
+        if lesson is None:
+            raise HTTPException(404, "课件不存在")
+        from datetime import timedelta as _td
+        cb.heal_stale(lesson_id, (utcnow() - _td(minutes=15)).isoformat(), utcnow().isoformat())
+        n, chars = cb.material_stats(lesson_id)
+        sufficient = material_sufficient(n, chars)
+        rev = cb.material_rev(lesson)
+        report = lesson.get("acquisition_json") or {}
+        coverage = report.get("coverage") or []
+        fetched_at = cb.latest_fetched_at(lesson_id)
+        acq_rows = cb.acq_stages(lesson_id)
+        collecting_now = cb.collecting(lesson_id)
+
+        products = []
+        for product in PRODUCTS:
+            status = lesson.get(PRODUCT_FIELDS[product][0]) or "draft"
+            draft = cb.pending_draft(lesson_id, product)
+            approved = status == "approved"
+            can_generate, reason = _gate_product(product, lesson, status, n, chars,
+                                                 sufficient, draft)
+            products.append({
+                "product": product,
+                "status": status,
+                "approved": approved,
+                # 新版本草稿已就绪（已通过产物也能有在途新版，审核时替换正式内容）
+                "new_version_ready": bool(approved and draft is not None and draft.get("draft_json") is not None),
+                "generating": status == "generating" or (draft is not None and draft.get("draft_json") is None),
+                # 版本失配：通过时记录的素材版本 ≠ 当前版本
+                "stale": bool(approved and (lesson.get(REV_FIELDS[product]) or "")
+                              and lesson.get(REV_FIELDS[product]) != rev),
+                "approved_rev": lesson.get(REV_FIELDS[product]) or "",
+                "can_generate": can_generate,
+                "block_reason": reason,
+            })
+
+        return {
+            "lesson": {"id": lesson["id"], "topic": lesson["topic"],
+                       "description": lesson.get("description") or "",
+                       "is_published": bool(lesson.get("is_published")),
+                       "status": lesson.get("status")},
+            "materials": {
+                "count": n,
+                "total_chars": chars,
+                "sufficient": sufficient,
+                "rev": rev,
+                "min_sources": MIN_SOURCES,
+                "min_chars": MIN_CHARS,
+                "coverage_total": len(coverage),
+                "coverage_satisfied": sum(1 for c in coverage if c.get("verdict") == "satisfied"),
+                "coverage_degraded": bool(report.get("coverage_degraded")),
+                "dims_basic_missing": bool(report.get("dims_basic_missing")),
+                "degraded": bool(report.get("degraded")),
+                "acquired_at": fetched_at,
+                "has_report": bool(report),
+                "global_supplement": report.get("global_supplement"),
+                # 事实基座摘要：与素材摘要同卡展示（工作台不出现第二层可见结构）
+                "facts": cb.facts_summary(lesson),
+            },
+            "collection": {
+                "collecting": collecting_now,
+                # 事实抽取是独立工序：素材采集结束后仍可能单独重试
+                "facts_extracting": any(t.get("stage") == 305 and t.get("status") == "running"
+                                        for t in acq_rows),
+                "stages": [{"stage": t.get("stage"), "status": t.get("status"),
+                            "error": t.get("error") or "", "output": t.get("output_json")}
+                           for t in acq_rows],
+            },
+            "busy": {"any_generating": any((lesson.get(c[0]) or "") == "generating"
+                                           for c in cb.PRODUCT_COLS.values())},
+            "approved_count": sum(1 for p in products if p["approved"]),
+            "any_approved": any(p["approved"] for p in products),
+            "products": products,
+        }
     with SessionLocal() as s:
         lesson = _get_lesson(s, lesson_id)
         _heal_stale_reservations(s, lesson_id)
@@ -172,12 +293,18 @@ def review_workbench(lesson_id: str, response: Response = None) -> dict:
         }
 
 
-def _gate_product(product: str, lesson: Lesson, status: str, n: int, chars: int,
-                  sufficient: bool, draft: ContentDraft | None) -> tuple[bool, str]:
+def _draft_json(d) -> dict | None:
+    """草稿内容兼容两种形态：ORM 对象 / REST dict 行。"""
+    return d.get("draft_json") if isinstance(d, dict) else d.draft_json
+
+
+def _gate_product(product: str, lesson, status: str, n: int, chars: int,
+                  sufficient: bool, draft) -> tuple[bool, str]:
     """生成按钮的可操作性判定（与后端各生成端点的守卫同值域）。
+    lesson / draft 兼容 ORM 对象与 REST dict 两种形态。
 
     素材门槛 = 条数 ≥5 且 总摘录 ≥3000 字；全网补检后仍不足则四个产物都禁用。"""
-    if status == "generating" or (draft is not None and draft.draft_json is None):
+    if status == "generating" or (draft is not None and _draft_json(draft) is None):
         return False, "生成中"
     short = f"素材不足（{n} 条 / {chars} 字，需 ≥{MIN_SOURCES} 条且 ≥{MIN_CHARS} 字）"
     if product == "content":
@@ -215,22 +342,41 @@ def review_progress(lesson_id: str, product: str, response: Response = None) -> 
               for n, label in nodes]
     by_stage = {x["stage"]: x for x in stages}
     has_content = False
-    with SessionLocal() as s:
-        lesson = _get_lesson(s, lesson_id)
+    cb = _cb_review()
+    if cb is not None:
+        from ..storage_cb.lessons import get as _get
+        lesson = _get(lesson_id)
+        if lesson is None:
+            raise HTTPException(404, "课件不存在")
         _, json_col = PRODUCT_FIELDS[product]
-        pending = pending_draft(s, lesson_id, product)
-        has_content = getattr(lesson, json_col) is not None or (
-            pending is not None and pending.draft_json is not None)
-        rows = s.scalars(select(GenerationTask).where(
-            GenerationTask.lesson_id == lesson_id,
-            GenerationTask.stage.in_([n for n, _ in nodes])).order_by(GenerationTask.stage)).all()
+        pending = cb.pending_draft(lesson_id, product)
+        has_content = lesson.get(json_col) is not None or (
+            pending is not None and pending.get("draft_json") is not None)
+        rows = cb.tasks_in(lesson_id, [n for n, _ in nodes])
         for t in rows:
-            item = by_stage.get(t.stage)
+            item = by_stage.get(t.get("stage"))
             if item is None:
                 continue
-            item["status"] = t.status
-            item["output"] = t.output_json
-            item["error"] = t.error or ""
+            item["status"] = t.get("status")
+            item["output"] = t.get("output_json")
+            item["error"] = t.get("error") or ""
+    else:
+        with SessionLocal() as s:
+            lesson = _get_lesson(s, lesson_id)
+            _, json_col = PRODUCT_FIELDS[product]
+            pending = pending_draft(s, lesson_id, product)
+            has_content = getattr(lesson, json_col) is not None or (
+                pending is not None and pending.draft_json is not None)
+            rows = s.scalars(select(GenerationTask).where(
+                GenerationTask.lesson_id == lesson_id,
+                GenerationTask.stage.in_([n for n, _ in nodes])).order_by(GenerationTask.stage)).all()
+            for t in rows:
+                item = by_stage.get(t.stage)
+                if item is None:
+                    continue
+                item["status"] = t.status
+                item["output"] = t.output_json
+                item["error"] = t.error or ""
     done = sum(1 for x in stages if x["status"] == "done")
     running = next((x for x in stages if x["status"] == "running"), None)
     failed = next((x for x in stages if x["status"] == "failed"), None)
@@ -339,6 +485,16 @@ def _dispatch_regen(background_tasks: BackgroundTasks, lesson_id: str, product: 
 @router.post("/{lesson_id}/{product}/approve")
 def review_approve(lesson_id: str, product: str) -> dict:
     _require_product(product)
+    cb = _cb_review()
+    if cb is not None:
+        from ..storage_cb.lessons import get as _get
+        lesson = _get(lesson_id)
+        if lesson is None:
+            raise HTTPException(404, "课件不存在")
+        now_iso = utcnow().isoformat()
+        cb.approve(lesson_id, product, cb.material_rev(lesson), now_iso)
+        return {"lesson_id": lesson_id, "product": product,
+                "status": "approved", "approved_at": now_iso}
     with SessionLocal() as s:
         lesson = _get_lesson(s, lesson_id)
         pending = pending_draft(s, lesson_id, product)
@@ -366,6 +522,10 @@ def review_reject(lesson_id: str, product: str, body: RejectBody,
     note = (body.note or "").strip()
     if not note:
         raise HTTPException(400, "驳回意见必填（将作为 AI 重写要求）")
+    cb = _cb_review()
+    if cb is not None:
+        # 驳回留档（reject_product RPC，原子）；随后的重生成派发依赖 pipeline（B5）
+        raise HTTPException(503, "驳回重生成依赖生成流水线，CloudBase 驱动尚未迁移（B5）")
     with SessionLocal() as s:
         lesson = _get_lesson(s, lesson_id)
         if pending_draft(s, lesson_id, product) is None:
@@ -410,6 +570,9 @@ def review_regenerate(lesson_id: str, product: str, body: RegenerateBody,
     if product == "inquiry":
         # 深度探究不再区分模式：重新生成视角 = 以当前视角卡包为基底做增量补充
         mode = "append"
+    if _cb_review() is not None:
+        # 重生成派发依赖 pipeline（B5）：预约草稿/状态流转随派发一起迁移
+        raise HTTPException(503, "重新生成依赖生成流水线，CloudBase 驱动尚未迁移（B5）")
     with SessionLocal() as s:
         lesson = _get_lesson(s, lesson_id)
         approved = is_approved(lesson, product)
@@ -465,6 +628,13 @@ def review_regenerate(lesson_id: str, product: str, body: RegenerateBody,
 def review_withdraw(lesson_id: str, product: str) -> dict:
     """撤回：approved → draft。正式内容保留，闸门即时对用户隐藏（spec: 撤回与恢复）。"""
     _require_product(product)
+    cb = _cb_review()
+    if cb is not None:
+        from ..storage_cb.lessons import get as _get
+        if _get(lesson_id) is None:
+            raise HTTPException(404, "课件不存在")
+        cb.withdraw(lesson_id, product, utcnow().isoformat())
+        return {"lesson_id": lesson_id, "product": product, "status": "pending_review"}
     with SessionLocal() as s:
         lesson = _get_lesson(s, lesson_id)
         try:
@@ -491,6 +661,8 @@ def review_regenerate_all(lesson_id: str, body: RegenerateAllBody,
     - 未生成过的产物不批量代劳（素材就绪后由各自卡片单独发起）。"""
     note = (body.note or "").strip() or "基于最新素材重新生成"
     targets = [p for p in (body.products or list(PRODUCTS)) if p in PRODUCT_FIELDS]
+    if _cb_review() is not None:
+        raise HTTPException(503, "批量重建依赖生成流水线，CloudBase 驱动尚未迁移（B5）")
     dispatched: list[str] = []
     skipped: list[dict] = []
     with SessionLocal() as s:
