@@ -384,6 +384,8 @@ def source_fulltext(lesson_id: str, source_id: int):
 def acquire(lesson_id: str, background_tasks: BackgroundTasks, body: dict | None = None):
     """素材采集编排器（design D5）：后台 研读→反查→覆盖度→补采，前端轮询 GET 同路径"""
     from ..pipeline.acquisition_runner import fail_acquisition, run_acquisition
+    from ..pipeline.materials import any_generating
+    from ..pipeline import store
 
     body = body or {}
     model = body.get("model") or "fast"
@@ -391,30 +393,34 @@ def acquire(lesson_id: str, background_tasks: BackgroundTasks, body: dict | None
         raise HTTPException(400, "model 需为 fast 或 thinking")
     # 事实缺口定向补采：按缺失维度追加检索（工作台缺口徽标直达）
     focus_dims = [x for x in (body.get("focus_dims") or []) if isinstance(x, str)][:7]
+    lesson = store.get_lesson(lesson_id)
+    if not lesson:
+        raise HTTPException(404, "lesson 不存在")
+    # 产物生成中禁止重新采集：避免本轮产物读到半新半旧的素材池（工作台同规则）
+    if any_generating(lesson):
+        raise HTTPException(409, "有产物正在生成，请生成完成后再重新采集")
+    # 原子抢占（P1 竞态修复）：stage=299 哨兵行 + 唯一约束 (lesson_id, stage)，
+    # 并发双触发只有一个插入成功（cloudbase: acquire_claim RPC；SQLA: INSERT ON CONFLICT）；
+    # 超 30 分钟的残留哨兵视为崩溃残留先清掉
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=30)
     if settings.db_driver == "cloudbase":
-        _cb_lessons().assert_pipeline_ready()  # 采集编排依赖 pipeline（B4/B5 迁移）
-    with SessionLocal() as s:
-        lesson = s.get(Lesson, lesson_id)
-        if not lesson:
-            raise HTTPException(404, "lesson 不存在")
-        # 产物生成中禁止重新采集：避免本轮产物读到半新半旧的素材池（工作台同规则）
-        from ..pipeline.materials import any_generating as _any_generating
-        if _any_generating(lesson):
-            raise HTTPException(409, "有产物正在生成，请生成完成后再重新采集")
-        # 原子抢占（P1 竞态修复）：stage=299 哨兵行 + 唯一约束 (lesson_id, stage)，
-        # 并发双触发只有一个插入成功；超 30 分钟的残留哨兵视为崩溃残留先清掉
-        cutoff = datetime.now(timezone.utc) - timedelta(minutes=30)
-        s.execute(delete(GenerationTask).where(
-            GenerationTask.lesson_id == lesson_id, GenerationTask.stage == 299,
-            GenerationTask.started_at.isnot(None), GenerationTask.started_at < cutoff))
-        claim = s.execute(
-            pg_insert(GenerationTask)
-            .values(lesson_id=lesson_id, stage=299, status="running", started_at=utcnow())
-            .on_conflict_do_nothing(index_elements=["lesson_id", "stage"])
-            .returning(GenerationTask.id))  # psycopg3 的 INSERT rowcount 恒为 -1，冲突与否必须用 RETURNING 判定
-        s.commit()
-        if claim.first() is None:
-            raise HTTPException(409, "素材采集中，请稍候")
+        from ..storage_cb import client
+        claimed = bool(client.rpc("acquire_claim", {
+            "p_lesson_id": lesson_id, "p_cutoff_minutes": 30}))
+    else:
+        with SessionLocal() as s:
+            s.execute(delete(GenerationTask).where(
+                GenerationTask.lesson_id == lesson_id, GenerationTask.stage == 299,
+                GenerationTask.started_at.isnot(None), GenerationTask.started_at < cutoff))
+            claim = s.execute(
+                pg_insert(GenerationTask)
+                .values(lesson_id=lesson_id, stage=299, status="running", started_at=utcnow())
+                .on_conflict_do_nothing(index_elements=["lesson_id", "stage"])
+                .returning(GenerationTask.id))  # psycopg3 的 INSERT rowcount 恒为 -1，冲突与否必须用 RETURNING 判定
+            s.commit()
+            claimed = claim.first() is not None
+    if not claimed:
+        raise HTTPException(409, "素材采集中，请稍候")
     reset_stages(lesson_id, 300, 399)  # 清采集工序行（防进度条重放上一轮 done；299 哨兵保留）
 
     def job():
@@ -423,10 +429,7 @@ def acquire(lesson_id: str, background_tasks: BackgroundTasks, body: dict | None
         except Exception as e:  # noqa: BLE001  后台线程异常兜底：标记失败，绝不静默挂死
             fail_acquisition(lesson_id, str(e))
         finally:
-            with SessionLocal() as s:  # 哨兵行无论成败都收回（防残留永久 409）
-                s.execute(delete(GenerationTask).where(
-                    GenerationTask.lesson_id == lesson_id, GenerationTask.stage == 299))
-                s.commit()
+            reset_stages(lesson_id, 299, 299)  # 哨兵行无论成败都收回（防残留永久 409）
 
     background_tasks.add_task(job)
     return {"accepted": True}
@@ -464,34 +467,23 @@ def extract_fact_base(lesson_id: str, background_tasks: BackgroundTasks):
 
     与素材采集解耦：采集成功但事实抽取失败时，工作台可单独重试（1 次 LLM 调用）。
     """
+    from ..pipeline import store
     from ..pipeline.facts import mark_failed, run_extraction
     from ..pipeline.materials import any_generating, collecting, count_sources
 
-    if settings.db_driver == "cloudbase":
-        _cb_lessons().assert_pipeline_ready()  # 事实抽取依赖 pipeline（B4/B5 迁移）
-    with SessionLocal() as s:
-        lesson = s.get(Lesson, lesson_id)
-        if not lesson:
-            raise HTTPException(404, "lesson 不存在")
-        if collecting(s, lesson_id):
-            raise HTTPException(409, "素材采集中，请稍候")
-        if any_generating(lesson):
-            raise HTTPException(409, "有产物正在生成，请生成完成后再抽取事实")
-        if not count_sources(s, lesson_id):
-            raise HTTPException(400, "无可用素材，请先采集")
-        task = s.scalar(select(GenerationTask).where(
-            GenerationTask.lesson_id == lesson_id, GenerationTask.stage == 305))
-        if task and task.status == "running":
-            raise HTTPException(409, "事实抽取中，请稍候")
-        if not task:
-            task = GenerationTask(lesson_id=lesson_id, stage=305)
-            s.add(task)
-        task.status = "running"
-        task.error = ""
-        task.output_json = None
-        task.started_at = utcnow()
-        task.finished_at = None
-        s.commit()
+    lesson = store.get_lesson(lesson_id)
+    if not lesson:
+        raise HTTPException(404, "lesson 不存在")
+    if collecting(lesson_id):
+        raise HTTPException(409, "素材采集中，请稍候")
+    if any_generating(lesson):
+        raise HTTPException(409, "有产物正在生成，请生成完成后再抽取事实")
+    if not count_sources(lesson_id):
+        raise HTTPException(400, "无可用素材，请先采集")
+    task = store.stage_get(lesson_id, 305)
+    if task and task.get("status") == "running":
+        raise HTTPException(409, "事实抽取中，请稍候")
+    store.stage_upsert(lesson_id, 305, "running", error="")
 
     def job():
         try:
@@ -505,42 +497,46 @@ def extract_fact_base(lesson_id: str, background_tasks: BackgroundTasks):
 
 @router.post("/{lesson_id}/generate", status_code=202)
 def generate(lesson_id: str, background_tasks: BackgroundTasks, body: dict | None = None):
+    from ..pipeline import store
+    from ..pipeline.materials import collecting, count_sources
+
     raw = (body or {}).get("source_ids")
     source_ids = [x for x in raw if isinstance(x, int)] if isinstance(raw, list) else None
+    lesson = store.get_lesson(lesson_id)
+    if not lesson:
+        raise HTTPException(404, "lesson 不存在")
+    # 采集/生成互斥：素材在途时拒绝生成，避免读到半新半旧的素材池
+    if collecting(lesson_id):
+        raise HTTPException(409, "素材采集中，请稍后再发起生成")
+    if not source_ids:  # 缺省/空 → 全部未剔除素材（spec 7.2 直接生成）；≥1 守卫前置
+        if not count_sources(lesson_id):
+            raise HTTPException(400, "无可用水素材，请先采集")
+        source_ids = None
+    # 原子抢占（P1 竞态修复）：并发双触发只有一个能置 generating
+    # spec: product-review-gate——只允许 draft/failed 重新生成；
+    # pending_review/approved 的重生成一律走审核操作条（避免抢占撞在途草稿后卡死 generating）
+    st = lesson.get("status") or "draft"
+    if st in ("pending_review", "approved", "ready"):
+        raise HTTPException(400, "导读已生成待审核或已通过——请从「课前导读」进入审核/重新生成")
     if settings.db_driver == "cloudbase":
-        _cb_lessons().assert_pipeline_ready()  # 主流程生成依赖 pipeline（B4/B5 迁移）
-    with SessionLocal() as s:
-        lesson = s.get(Lesson, lesson_id)
-        if not lesson:
-            raise HTTPException(404, "lesson 不存在")
-        # 采集/生成互斥：素材在途时拒绝生成，避免读到半新半旧的素材池
-        from ..pipeline.materials import collecting
-        if collecting(s, lesson_id):
-            raise HTTPException(409, "素材采集中，请稍后再发起生成")
-        if not source_ids:  # 缺省/空 → 全部未剔除素材（spec 7.2 直接生成）；≥1 守卫前置
-            n = s.scalar(select(func.count()).select_from(Source).where(
-                Source.lesson_id == lesson_id, Source.excluded.is_(False))) or 0
-            if not n:
-                raise HTTPException(400, "无可用水素材，请先采集")
-            source_ids = None
-        # 原子抢占（P1 竞态修复）：并发双触发只有一个能置 generating
-        # spec: product-review-gate——只允许 draft/failed 重新生成；
-        # pending_review/approved 的重生成一律走审核操作条（避免抢占撞在途草稿后卡死 generating）
-        st = lesson.status or "draft"
-        if st in ("pending_review", "approved", "ready"):
-            raise HTTPException(400, "导读已生成待审核或已通过——请从「课前导读」进入审核/重新生成")
-        claimed = s.execute(
-            update(Lesson)
-            .where(Lesson.id == lesson_id, Lesson.status.in_(["draft", "failed"]))
-            .values(status="generating", mode="open"))
-        s.commit()
-        if claimed.rowcount == 0:
-            raise HTTPException(409, "该教案正在生成中")
+        from ..storage_cb import client
+        claimed = bool(client.update("lessons",
+                                     filters={"id": f"eq.{lesson_id}",
+                                              "status": "in.(draft,failed)"},
+                                     payload={"status": "generating", "mode": "open"}))
+    else:
+        with SessionLocal() as s:
+            claimed = s.execute(
+                update(Lesson)
+                .where(Lesson.id == lesson_id, Lesson.status.in_(["draft", "failed"]))
+                .values(status="generating", mode="open"))
+            s.commit()
+            claimed = claimed.rowcount > 0
+    if not claimed:
+        raise HTTPException(409, "该教案正在生成中")
     reset_stages(lesson_id, 0, 99)  # 清主流程工序行（防进度条重放上一轮 done）
     if not try_acquire(get_config("max_concurrent_generations")):
-        with SessionLocal() as s:
-            s.get(Lesson, lesson_id).status = "draft"
-            s.commit()
+        store.update_lesson(lesson_id, {"status": "draft"})
         raise HTTPException(429, "生成并发已达上限，请稍后再试")
 
     def job():
@@ -559,46 +555,38 @@ def patch_section(lesson_id: str, no: str, body: dict):
     regenerate = bool((body or {}).get("regenerate"))
     if regenerate:
         return regenerate_section(lesson_id, no)
-    with SessionLocal() as s:
-        lesson = s.get(Lesson, lesson_id)
-        if not lesson or not lesson.content_json:
-            raise HTTPException(404, "lesson 不存在或未生成")
-        content = lesson.content_json
-        sec = next((x for x in content["sections"] if x["no"] == no), None)
-        if not sec:
-            raise HTTPException(404, "section 不存在")
-        if body.get("text") is not None and sec["fact"]:  # 事件叙事屏 fact 为空，不编辑事实行
-            sec["fact"][0]["text"] = str(body["text"])[:60]
-        if body.get("caption") is not None:
-            sec["caption"] = str(body["caption"])[:30]
-        lesson.updated_at = now()
-        s.commit()
-        return {"section": sec}
+    from ..pipeline import store
+
+    lesson = store.get_lesson(lesson_id)
+    if not lesson or not lesson.get("content_json"):
+        raise HTTPException(404, "lesson 不存在或未生成")
+    content = lesson["content_json"]
+    sec = next((x for x in content["sections"] if x["no"] == no), None)
+    if not sec:
+        raise HTTPException(404, "section 不存在")
+    if body.get("text") is not None and sec["fact"]:  # 事件叙事屏 fact 为空，不编辑事实行
+        sec["fact"][0]["text"] = str(body["text"])[:60]
+    if body.get("caption") is not None:
+        sec["caption"] = str(body["caption"])[:30]
+    store.update_lesson(lesson_id, {"content_json": content, "updated_at": now().isoformat()})
+    return {"section": sec}
 
 
 def regenerate_section(lesson_id: str, no: str):
     """单屏重生成：重跑该屏的抽取 + 史实核对（约 2 次 LLM 调用，同步返回）。图形层已移除，不碰 figure。"""
     from ..agents import roles
+    from ..pipeline import store
     from ..pipeline.checks import filter_by_era, language_check
 
-    if settings.db_driver == "cloudbase":
-        _cb_lessons().assert_pipeline_ready()  # 单屏重生成依赖 pipeline checks（B4/B5 迁移）
-    with SessionLocal() as s:
-        lesson = s.get(Lesson, lesson_id)
-        if not lesson or lesson.status != "approved" or not lesson.content_json:  # spec: product-review-gate 值域
-            raise HTTPException(400, "教案未就绪，无法重生成")
-        content = lesson.content_json
-        sec = next((x for x in content["sections"] if x["no"] == no), None)
-        if not sec:
-            raise HTTPException(404, "section 不存在")
-        rows = s.scalars(select(Source).where(Source.lesson_id == lesson_id, Source.excluded.is_(False)).order_by(Source.id)).all()
-        sources = [
-            {"id": r.id, "title": r.title, "author": r.author, "excerpt": r.excerpt,
-             "voteup": r.voteup, "authority_level": r.authority_level, "url": r.url}
-            for r in rows
-        ]
-
-    course = {"name": lesson.topic, "outline": [], "era": None, "id": "open"}
+    lesson = store.get_lesson(lesson_id)
+    if not lesson or lesson.get("status") != "approved" or not lesson.get("content_json"):
+        raise HTTPException(400, "教案未就绪，无法重生成")  # spec: product-review-gate 值域
+    content = lesson["content_json"]
+    sec = next((x for x in content["sections"] if x["no"] == no), None)
+    if not sec:
+        raise HTTPException(404, "section 不存在")
+    sources = store.load_sources(lesson_id)
+    course = {"name": lesson["topic"], "outline": [], "era": None, "id": "open"}
 
     # 重抽取该维度
     try:
@@ -621,17 +609,14 @@ def regenerate_section(lesson_id: str, no: str):
         raise HTTPException(502, "重生成剔除后无有效事实，请稍后再试或手动编辑")
 
     # 更新 section（不联动其他屏，不碰 figure）
-    with SessionLocal() as s:
-        lesson = s.get(Lesson, lesson_id)
-        content = lesson.content_json
-        sec = next((x for x in content["sections"] if x["no"] == no), None)
-        sec["fact"] = [
-            {"text": f["text"], "track": f["track"],
-             "sources": [i + 1 for i in f["source_idx"] if i < len(sources)]}
-            for f in dim["facts"]
-        ]
-        sec["sources"] = sorted({sid for f in sec["fact"] for sid in f["sources"]})
-        content["review_marks"] = language_check(content["sections"])
-        lesson.updated_at = now()
-        s.commit()
-        return {"section": sec, "dropped": frags}
+    content = lesson["content_json"]
+    sec = next((x for x in content["sections"] if x["no"] == no), None)
+    sec["fact"] = [
+        {"text": f["text"], "track": f["track"],
+         "sources": [i + 1 for i in f["source_idx"] if i < len(sources)]}
+        for f in dim["facts"]
+    ]
+    sec["sources"] = sorted({sid for f in sec["fact"] for sid in f["sources"]})
+    content["review_marks"] = language_check(content["sections"])
+    store.update_lesson(lesson_id, {"content_json": content, "updated_at": now().isoformat()})
+    return {"section": sec, "dropped": frags}

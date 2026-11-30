@@ -1,20 +1,20 @@
 """素材采集编排器（design D5，tasks 5.1-5.2）：主检索 → 直答研读 → 引用反查 → 覆盖度检查 → 补采（≤2 轮）→ 落 acquisition_json。
 采集态由 stages 推断（仿 sandbox GET 模式），不设独立 status 字段；失败沿用 sandbox_runner 的 fail 模式。
 素材去重：按 normalize_url 对已存在 Source 去重，同一课题重复采集不堆重复行。
+数据访问统一走 pipeline.store（驱动无关）。
 """
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select
-
 from ..agents import roles
-from ..db import SessionLocal
-from ..models import GenerationTask, Lesson, Source
+from ..tools import zhihu_client
 from ..pipeline.facts import FACT_DIMS, run_extraction
 from ..pipeline.materials import MIN_CHARS, MIN_SOURCES
 from ..pipeline.needs import NEEDS
+from ..pipeline.store import (count_sources_all, get_lesson, load_sources,
+                              source_urls, stages_between, stage_upsert,
+                              update_lesson, now_iso)
 from ..pipeline.verify_refs import normalize_url, verify_references
-from ..tools import zhihu_client
 
 STAGES = {300: "主检索", 301: "直答研读", 302: "引用反查", 303: "全网补检", 304: "定向补采",
           305: "事实抽取", 306: "事实核对"}
@@ -25,26 +25,8 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _stage(s, lesson_id: str, stage: int):
-    t = s.scalar(select(GenerationTask).where(GenerationTask.lesson_id == lesson_id, GenerationTask.stage == stage))
-    if not t:
-        t = GenerationTask(lesson_id=lesson_id, stage=stage)
-        s.add(t)
-    return t
-
-
-def _set(s, t, status: str, output=None, error: str = "") -> None:
-    t.status = status
-    if output is not None:
-        t.output_json = output
-    t.error = error[:500]
-    t.finished_at = _now()
-    s.commit()
-
-
 def _set_stage(lesson_id: str, stage: int, status: str, output=None, error: str = "") -> None:
-    with SessionLocal() as s:
-        _set(s, _stage(s, lesson_id, stage), status, output=output, error=error)
+    stage_upsert(lesson_id, stage, status, output=output, error=error)
 
 
 def _fail(lesson_id: str, stage: int, err: str) -> None:
@@ -58,9 +40,7 @@ def fail_acquisition(lesson_id: str, err: str) -> None:
 
 def _merge_sources(lesson_id: str, items: list[dict]) -> list[int]:
     """入库并按 normalize_url 去重（对已有 Source 与本批内均去重），返回新增 Source id"""
-    with SessionLocal() as s:
-        existing = {normalize_url(r.url) for r in s.scalars(
-            select(Source).where(Source.lesson_id == lesson_id, Source.url != "")).all()}
+    existing = {normalize_url(u) for u in source_urls(lesson_id)}
     new_items, seen = [], set()
     for it in items:
         norm = normalize_url(it.get("url") or "")
@@ -68,15 +48,11 @@ def _merge_sources(lesson_id: str, items: list[dict]) -> list[int]:
             continue
         seen.add(norm)
         new_items.append(it)
-    return [x.id for x in zhihu_client.save_sources(lesson_id, new_items)]
+    return [x["id"] for x in zhihu_client.save_sources(lesson_id, new_items)]
 
 
 def _load_sources(lesson_id: str) -> list[dict]:
-    with SessionLocal() as s:
-        rows = s.scalars(select(Source).where(Source.lesson_id == lesson_id, Source.excluded.is_(False))
-                         .order_by(Source.id)).all()
-        return [{"id": r.id, "title": r.title, "author": r.author, "excerpt": r.excerpt,
-                 "voteup": r.voteup, "authority_level": r.authority_level, "url": r.url} for r in rows]
+    return load_sources(lesson_id)
 
 
 def _pin_evidence(coverage: list[dict], srcs: list[dict]) -> None:
@@ -86,19 +62,14 @@ def _pin_evidence(coverage: list[dict], srcs: list[dict]) -> None:
 
 
 def _save_report(lesson_id: str, report: dict) -> None:
-    with SessionLocal() as s:
-        lesson = s.get(Lesson, lesson_id)
-        lesson.acquisition_json = report
-        lesson.updated_at = _now()
-        s.commit()
+    update_lesson(lesson_id, {"acquisition_json": report, "updated_at": now_iso()})
 
 
 def run_acquisition(lesson_id: str, model: str = "fast", focus_dims: list[str] | None = None) -> None:
-    with SessionLocal() as s:
-        lesson = s.get(Lesson, lesson_id)
-        if not lesson:
-            return
-        topic = lesson.topic
+    lesson = get_lesson(lesson_id)
+    if not lesson:
+        return
+    topic = lesson["topic"]
 
     # Stage 300 主检索 + Stage 301 直答研读并行：两者只依赖 topic，互不阻塞。
     # 300 一次取 30 条并复用为 302 的核对池，省掉 302 的重复 topic 检索。
@@ -219,52 +190,43 @@ class NoSourcesError(Exception):
 
 def recheck_coverage(lesson_id: str) -> dict:
     """重新核查（spec 7.2）：对未剔除素材重跑覆盖度检查（1 次 LLM 调用），仅更新报告 coverage 与 dims_basic_missing"""
-    with SessionLocal() as s:
-        lesson = s.get(Lesson, lesson_id)
-        if not lesson:
-            raise LookupError("lesson 不存在")
-        topic = lesson.topic
+    lesson = get_lesson(lesson_id)
+    if not lesson:
+        raise LookupError("lesson 不存在")
+    topic = lesson["topic"]
     srcs = _load_sources(lesson_id)
     if not srcs:
         raise NoSourcesError("无可用水素材，请先采集或恢复被剔除素材")
     coverage = roles.coverage_check(NEEDS, srcs, topic)
     _pin_evidence(coverage, srcs)
-    with SessionLocal() as s:
-        lesson = s.get(Lesson, lesson_id)
-        report = dict(lesson.acquisition_json or {})
-        report["coverage"] = coverage
-        report["coverage_degraded"] = False  # 手动重新核查成功即恢复
-        report["dims_basic_missing"] = any(c["id"] == "dims_basic" and c["verdict"] == "missing" for c in coverage)
-        lesson.acquisition_json = report
-        lesson.updated_at = _now()
-        s.commit()
+    lesson = get_lesson(lesson_id)
+    report = dict(lesson.get("acquisition_json") or {})
+    report["coverage"] = coverage
+    report["coverage_degraded"] = False  # 手动重新核查成功即恢复
+    report["dims_basic_missing"] = any(c["id"] == "dims_basic" and c["verdict"] == "missing" for c in coverage)
+    _save_report(lesson_id, report)
     return get_acquisition(lesson_id)
 
 
 def get_acquisition(lesson_id: str) -> dict | None:
     """前端轮询组装（仿 sandbox GET）：采集态由 stages 推断 + acquisition_json 报告"""
-    with SessionLocal() as s:
-        lesson = s.get(Lesson, lesson_id)
-        if not lesson:
-            return None
-        tasks = s.scalars(
-            select(GenerationTask)
-            .where(GenerationTask.lesson_id == lesson_id, GenerationTask.stage.between(300, 399))
-            .order_by(GenerationTask.stage)
-        ).all()
-        count = s.scalar(select(func.count()).select_from(Source).where(Source.lesson_id == lesson_id)) or 0
-        report = lesson.acquisition_json or {}
-        return {
-            "stages": [{"stage": t.stage, "status": t.status, "error": t.error,
-                        "output": t.output_json} for t in tasks],
-            "brief": report.get("brief_sections") or {},
-            "coverage": report.get("coverage") or [],
-            "refs_verified": report.get("refs_verified") or [],  # 前端来源徽标用（refs_verified url 集合比对）
-            "refs_unverified": report.get("refs_unverified") or [],
-            "degraded": bool(report.get("degraded")),
-            "coverage_degraded": bool(report.get("coverage_degraded")),
-            "dims_basic_missing": bool(report.get("dims_basic_missing")),
-            "auto_pruned": int(report.get("auto_pruned") or 0),
-            "global_supplement": report.get("global_supplement"),
-            "candidates_count": count,
-        }
+    lesson = get_lesson(lesson_id)
+    if not lesson:
+        return None
+    tasks = stages_between(lesson_id, 300, 399)
+    count = count_sources_all(lesson_id)
+    report = lesson.get("acquisition_json") or {}
+    return {
+        "stages": [{"stage": t["stage"], "status": t["status"], "error": t.get("error") or "",
+                    "output": t.get("output_json")} for t in tasks],
+        "brief": report.get("brief_sections") or {},
+        "coverage": report.get("coverage") or [],
+        "refs_verified": report.get("refs_verified") or [],  # 前端来源徽标用（refs_verified url 集合比对）
+        "refs_unverified": report.get("refs_unverified") or [],
+        "degraded": bool(report.get("degraded")),
+        "coverage_degraded": bool(report.get("coverage_degraded")),
+        "dims_basic_missing": bool(report.get("dims_basic_missing")),
+        "auto_pruned": int(report.get("auto_pruned") or 0),
+        "global_supplement": report.get("global_supplement"),
+        "candidates_count": count,
+    }

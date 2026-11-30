@@ -195,21 +195,25 @@ def global_search(query: str, count: int = 20) -> list[dict]:
     return _search_api("/api/v1/content/global_search", query, count)
 
 
-def save_sources(lesson_id: str, items: list[dict]) -> list[Source]:
-    """落库（POC 不去重，每次检索结果均为独立行），返回新增记录（含 id 供溯源引用）"""
-    saved: list[Source] = []
-    with SessionLocal() as s:
-        for it in items:
-            src = Source(
-                lesson_id=lesson_id,
-                content_hash=hashlib.sha256(f"{it['url']}|{it['title']}".encode()).hexdigest(),
-                fetched_at=datetime.now(timezone.utc),
-                **{k: it[k] for k in ("external_id", "url", "author", "title", "excerpt", "voteup", "authority_level")},
-            )
-            s.add(src)
-            s.flush()
-            saved.append(src)
-        s.commit()
+def save_sources(lesson_id: str, items: list[dict]) -> list[dict]:
+    """落库（POC 不去重，每次检索结果均为独立行），返回新增记录（含 id 供溯源引用）。
+
+    驱动无关：cloudbase 走 REST；SQLA 原样。统一返回 list[dict]。"""
+    from ..config import settings
+    from ..pipeline.store import insert_source_row
+
+    saved: list[dict] = []
+    for it in items:
+        payload = {
+            "lesson_id": lesson_id,
+            "content_hash": hashlib.sha256(f"{it['url']}|{it['title']}".encode()).hexdigest(),
+            "fetched_at": datetime.now(timezone.utc),
+            **{k: it[k] for k in ("external_id", "url", "author", "title", "excerpt",
+                                  "voteup", "authority_level")},
+        }
+        if settings.db_driver == "cloudbase":
+            payload["fetched_at"] = payload["fetched_at"].isoformat()
+        saved.append(insert_source_row(payload))
     return saved
 
 

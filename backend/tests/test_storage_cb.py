@@ -475,14 +475,18 @@ def test_play_data_dispatch(monkeypatch):
 
 
 def test_analyze_stream_guard(monkeypatch):
-    """analyze/stream 落库走 inquiry_runner（B5 未迁）→ cloudbase 下 503 明确拒绝"""
+    """B5b 后 analyze/stream cloudbase 走 REST 前置：lesson 不存在 → 404（不触 SessionLocal）"""
     from fastapi.testclient import TestClient
     from app.main import app
+    import app.api.play as play_mod
+    from app.storage_cb import play as cb_play
     monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    monkeypatch.setattr(play_mod, "_check_analyze_quota", lambda k: None)
+    monkeypatch.setattr(cb_play, "select_lesson", lambda lid: None)
     c = TestClient(app)
     r = c.get("/api/play/l1/inquiry/analyze/stream", params={"angle": "x"},
               headers={"X-User-Key": "u1"})
-    assert r.status_code == 503
+    assert r.status_code == 404
 
 
 # ---------- B4：review store（审核闸门 RPC + 素材统计） ----------
@@ -664,29 +668,46 @@ def test_review_progress_dispatch(monkeypatch):
 
 
 def test_review_reject_guard_503(monkeypatch):
-    """reject/regenerate 依赖 pipeline 派发（B5）→ cloudbase 下 503"""
+    """B5b 后 reject/regenerate 走 REST + pipeline 派发：
+    reject 无在途草稿 → RPC 业务错误映射 400；regenerate lesson 不存在 → 404"""
     monkeypatch.setattr(settings, "db_driver", "cloudbase")
     from fastapi.testclient import TestClient
     from app.main import app
+
+    def fake_rpc(fn, args):
+        if fn == "reject_product":
+            raise cb_client.CloudbasePgError("no_pending_draft", 400)
+        return None
+
+    monkeypatch.setattr(cb_client, "rpc", fake_rpc)
+    monkeypatch.setattr(cb_client, "delete", lambda *a, **k: 0)
     c = TestClient(app)
     r = c.post("/api/review/l1/content/reject", json={"note": "x"})
-    assert r.status_code == 503
+    assert r.status_code == 400
+    monkeypatch.setattr("app.pipeline.store.get_lesson", lambda lid: None)
     r = c.post("/api/review/l1/content/regenerate", json={})
-    assert r.status_code == 503
+    assert r.status_code == 404
     r = c.post("/api/review/l1/regenerate-all", json={})
-    assert r.status_code == 503
+    assert r.status_code == 404
 
 
 def test_script_review_approve_dispatch(monkeypatch):
     monkeypatch.setattr(settings, "db_driver", "cloudbase")
     monkeypatch.setattr(cb_lessons, "get", lambda lid: _lesson_row(
         id=lid, script_status="pending_review"))
-    monkeypatch.setattr(cb_review, "pending_draft", lambda lid, p: {"id": 1})
+    monkeypatch.setattr(cb_review, "pending_draft", lambda lid, p: {"id": 1, "draft_json": {"a": 1}})
     seen = {}
     monkeypatch.setattr(cb_review, "approve",
                         lambda lid, p, rev, now: seen.update(
                             {"lid": lid, "product": p, "rev": rev}))
     monkeypatch.setattr(cb_client, "select", lambda *a, **k: [])
+    monkeypatch.setattr(cb_client, "update",
+                        lambda table, *, filters, payload: [{"id": 1}])
+    monkeypatch.setattr(cb_client, "delete", lambda *a, **k: 0)
+    from app.pipeline import script_runner as script_runner_mod
+    monkeypatch.setattr(script_runner_mod, "run_script_pipeline",
+                        lambda *a, **k: seen.setdefault("run", True))
+    monkeypatch.setattr(script_runner_mod, "fail_script", lambda *a, **k: None)
     from fastapi.testclient import TestClient
     from app.main import app
     c = TestClient(app)
@@ -694,7 +715,8 @@ def test_script_review_approve_dispatch(monkeypatch):
     assert r.status_code == 200 and r.json() == {"status": "approved"}
     assert seen["lid"] == "l1" and seen["product"] == "script"
     r2 = c.post("/api/lessons/l1/script/review", json={"action": "reject"})
-    assert r2.status_code == 503  # reject 重跑依赖 pipeline（B5）
+    assert r2.status_code == 200 and r2.json() == {"status": "generating"}
+    assert seen.get("run") is True  # B5b：REST reject 流转后派发 script 流水线
 
 
 def test_script_canvas_save_optimistic_lock(monkeypatch):
@@ -730,12 +752,14 @@ def test_script_canvas_save_optimistic_lock(monkeypatch):
 
 
 def test_script_generate_guard_503(monkeypatch):
+    """B5b 后 generate_script cloudbase 走 store 前置：lesson 不存在 → 404"""
     monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    monkeypatch.setattr("app.pipeline.store.get_lesson", lambda lid: None)
     from fastapi.testclient import TestClient
     from app.main import app
     c = TestClient(app)
     r = c.post("/api/lessons/l1/script")
-    assert r.status_code == 503
+    assert r.status_code == 404
 
 
 # ---------- B5a：inquiry 管理端 / stats / zhihu 配额 ----------
@@ -810,13 +834,16 @@ def test_inquiry_approve_supersedes(monkeypatch):
 
 
 def test_inquiry_generate_guard_503(monkeypatch):
+    """B5b 后 inquiry generate/analyze cloudbase 走 store/REST 前置（不触 SessionLocal）"""
     monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    monkeypatch.setattr("app.pipeline.store.get_lesson", lambda lid: None)
     from fastapi.testclient import TestClient
     from app.main import app
     c = TestClient(app)
-    assert c.post("/api/lessons/l1/inquiry").status_code == 503
+    assert c.post("/api/lessons/l1/inquiry").status_code == 404
+    monkeypatch.setattr(cb_lessons, "get", lambda lid: None)
     r = c.get("/api/lessons/l1/inquiry/analyze/stream", params={"angle": "x"})
-    assert r.status_code == 503  # save_deep_analysis 属 B5b
+    assert r.status_code == 404
 
 
 def test_stats_post_session_dispatch(monkeypatch):

@@ -1,16 +1,14 @@
 """沙盘生成流水线（spec: sandbox-content）：S1 决策点抽取 → S2 态势与分支 → S3 复盘与适宜性审核 → 落库
 代码守卫贯穿（溯源剔除/正史路径回归/结局覆盖），任一 fail closed 保留已完成阶段产物。
+数据访问统一走 pipeline.store（驱动无关）。
 """
 import json
 from datetime import datetime, timezone
 from pathlib import Path as _P
 
-from sqlalchemy import select
-
 from ..agents import roles
-from ..db import SessionLocal
-from ..models import GenerationTask, Lesson, Source
 from . import sandbox_checks as sc
+from . import store
 
 STAGES = {101: "决策点抽取", 102: "分支推演", 103: "复盘与审核", 104: "落库"}
 _LAYOUT_X = [220, 480, 740, 1000, 1140]
@@ -20,41 +18,9 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _stage(s, lesson_id: str, stage: int):
-    t = s.scalar(select(GenerationTask).where(GenerationTask.lesson_id == lesson_id, GenerationTask.stage == stage))
-    if not t:
-        t = GenerationTask(lesson_id=lesson_id, stage=stage)
-        s.add(t)
-    return t
-
-
-def _set(s, t, status: str, output=None, error: str = "") -> None:
-    t.status = status
-    if output is not None:
-        t.output_json = output
-    t.error = error[:500]
-    t.finished_at = _now()
-    s.commit()
-
-
-def _fail(s, lesson_id: str, stage: int, err: str):
-    t = _stage(s, lesson_id, stage)
-    _set(s, t, "failed", error=err)
-    from .product_gate import fail_pending_reservation
-
-    lesson = s.get(Lesson, lesson_id)
-    if lesson.sandbox_status == "approved":
-        # 已通过产物重生成失败：正式版继续可见，只结束预约占位
-        fail_pending_reservation(s, lesson_id, "sandbox", err)
-    else:
-        lesson.sandbox_status = "failed"
-    s.commit()
-
-
 def fail_sandbox(lesson_id: str, err: str) -> None:
     """顶层兜底：流水线任何未捕获异常都标记失败（API 后台任务调用）"""
-    with SessionLocal() as s:
-        _fail(s, lesson_id, 0, f"流水线异常: {err[:400]}")
+    store.fail_stage(lesson_id, 0, "sandbox", f"流水线异常: {err[:400]}")
 
 
 def run_sandbox_pipeline(lesson_id: str, feedback: str = "", mode: str = "rewrite",
@@ -62,53 +28,43 @@ def run_sandbox_pipeline(lesson_id: str, feedback: str = "", mode: str = "rewrit
     """mode=patch 时以 base（当前沙盘）为基底，只改提示词点名的部分；
     feedback 作为全局修改指令传给 S1/S2/S3。"""
     current = base if mode == "patch" and isinstance(base, dict) and base else None
-    with SessionLocal() as s:
-        lesson = s.get(Lesson, lesson_id)
-        if not lesson:  # 四产物平级：沙盘数据只依赖素材池，不依赖导读
-            return
-        topic = lesson.topic
-        rows = s.scalars(select(Source).where(Source.lesson_id == lesson_id, Source.excluded.is_(False))).all()
-        sources = [{"id": r.id, "title": r.title, "author": r.author, "excerpt": r.excerpt,
-                    "voteup": r.voteup, "authority_level": r.authority_level, "url": r.url} for r in rows]
-        course = {"name": topic, "outline": [], "era": None}
-        if lesson.content_json:
-            course["outline"] = []  # 沙盘以素材为准，课标仅用于 theme 选择
+    lesson = store.get_lesson(lesson_id)
+    if not lesson:  # 四产物平级：沙盘数据只依赖素材池，不依赖导读
+        return
+    topic = lesson["topic"]
+    sources = store.load_sources(lesson_id)
+    course = {"name": topic, "outline": [], "era": None}
+    if lesson.get("content_json"):
+        course["outline"] = []  # 沙盘以素材为准，课标仅用于 theme 选择
     if len(sources) < 5:
-        with SessionLocal() as s:
-            _fail(s, lesson_id, 101, f"素材不足（{len(sources)} < 5），请先完善课件素材")
+        store.fail_stage(lesson_id, 101, "sandbox", f"素材不足（{len(sources)} < 5），请先完善课件素材")
         return
 
     # S1 决策点抽取 + 溯源守卫（fail closed：不足不重试，素材本身不足）
-    with SessionLocal() as s:
-        t = _stage(s, lesson_id, 101)
-        _set(s, t, "running")
+    store.stage_upsert(lesson_id, 101, "running")
     try:
         nodes = roles.extract_decision_points(course, sources, teacher_note=feedback,
                                               current=current)["nodes"]
     except Exception as e:  # noqa: BLE001
-        with SessionLocal() as s:
-            _fail(s, lesson_id, 101, f"决策点抽取失败: {e}")
+        store.fail_stage(lesson_id, 101, "sandbox", f"决策点抽取失败: {e}")
         return
     nodes, drop_reasons = sc.audit_nodes(nodes, sources)
     if len(nodes) < 3 or any(len(n["opts"]) < 2 for n in nodes):
-        with SessionLocal() as s:
-            _fail(s, lesson_id, 101, f"合格关口不足（关口 {len(nodes)}，需 3-4 且每关 >=2 个有据选项）: {drop_reasons[:4]}")
+        store.fail_stage(lesson_id, 101, "sandbox",
+                         f"合格关口不足（关口 {len(nodes)}，需 3-4 且每关 >=2 个有据选项）: {drop_reasons[:4]}")
         return
-    with SessionLocal() as s:
-        _set(s, _stage(s, lesson_id, 101), "done", output={"nodes": len(nodes), "dropped": drop_reasons[:6]})
+    store.stage_upsert(lesson_id, 101, "done", output={"nodes": len(nodes), "dropped": drop_reasons[:6]})
 
     # S2 态势与分支（含正史路径回归：带数值反馈重问 2 次，仍失败则代码自动校准兜底）
     sit = None
     issues: list[str] = []
     for attempt in range(3):
-        with SessionLocal() as s:
-            _set(s, _stage(s, lesson_id, 102), "running")
+        store.stage_upsert(lesson_id, 102, "running")
         try:
             sit = roles.plan_situation(course, nodes, sources, feedback=issues or None,
                                        teacher_note=feedback, current=current)
         except Exception as e:  # noqa: BLE001
-            with SessionLocal() as s:
-                _fail(s, lesson_id, 102, f"分支推演失败: {e}")
+            store.fail_stage(lesson_id, 102, "sandbox", f"分支推演失败: {e}")
             return
         bars = sit.get("bars") or []
         endings = sit.get("endings") or []
@@ -142,74 +98,66 @@ def run_sandbox_pipeline(lesson_id: str, feedback: str = "", mode: str = "rewrit
         calib_notes = sc.calibrate_to_real(nodes, bars, endings)
         ok, why = sc.check_hist_path(nodes, bars, endings)
         if not ok:
-            with SessionLocal() as s:
-                _fail(s, lesson_id, 102, f"正史路径校验未通过（已重试+自动校准）: {why}")
+            store.fail_stage(lesson_id, 102, "sandbox", f"正史路径校验未通过（已重试+自动校准）: {why}")
             return
-    with SessionLocal() as s:
-        _set(s, _stage(s, lesson_id, 102), "done", output={"bars": len(bars), "endings": len(endings), "calibrated": bool(calib_notes)})
+    store.stage_upsert(lesson_id, 102, "done",
+                       output={"bars": len(bars), "endings": len(endings), "calibrated": bool(calib_notes)})
 
     # S3 复盘问题 + 适宜性审核（复用闸门，payload 换沙盘文本）
-    with SessionLocal() as s:
-        _set(s, _stage(s, lesson_id, 103), "running")
+    store.stage_upsert(lesson_id, 103, "running")
     try:
         review = roles.generate_sandbox_review(course, nodes, endings, teacher_note=feedback)
         _sandbox_suitability(nodes, endings, review)
     except roles.ReviewRejected as e:
-        with SessionLocal() as s:
-            _fail(s, lesson_id, 103, f"适宜性审核未通过: {e.issues}")
+        store.fail_stage(lesson_id, 103, "sandbox", f"适宜性审核未通过: {e.issues}")
         return
     except Exception as e:  # noqa: BLE001
-        with SessionLocal() as s:
-            _fail(s, lesson_id, 103, f"复盘/审核失败: {e}")
+        store.fail_stage(lesson_id, 103, "sandbox", f"复盘/审核失败: {e}")
         return
-    with SessionLocal() as s:
-        _set(s, _stage(s, lesson_id, 103), "done", output={"review": review})
+    store.stage_upsert(lesson_id, 103, "done", output={"review": review})
 
     # S4 落库：组装 sandbox_json（theme 沿用课件 content 的主题）；全程保护，绝不静默挂死
     try:
-        with SessionLocal() as s:
-            _set(s, _stage(s, lesson_id, 104), "running")
-            lesson = s.get(Lesson, lesson_id)
-            theme = (lesson.content_json or {}).get("theme") or "default"
-            real_end = sc.walk_hist_path(nodes, bars)
-            real = next((e for e in endings if e.get("real")), endings[-1])
-            # 节点坐标自动布局（数据可缺省）：按 stage 均分单行排布
-            for i, node in enumerate(nodes):
-                node.setdefault("x", _LAYOUT_X[min(i, len(_LAYOUT_X) - 1)])
-                node.setdefault("y", 260)
-                node.setdefault("stage", i + 1)
-                node["id"] = f"N{node['stage']}"
-                # 印章兜底：Agent 未产 seal 时取势力名/关口名首字
-                node.setdefault("seal", (node.get("ownerName") or node.get("title") or "关")[:1])
-            if "time" in real_end:
-                real_end["time"] = 100
-            sandbox = {
-                "meta": {"title": f"{topic} · 沙盘演练", "era": str(sit.get("era") or "")},
-                "palette": {f["id"]: f["color"] for f in (sit.get("factions") or [])},
-                "timeLabels": (sit.get("timeLabels") or ["", "", "", ""])[:4],
-                "intro": str(sit.get("intro") or "")[:60],
-                "bars": [{"id": b["id"], "name": b["name"], "v": b["v"], "color": b.get("color", "#6b6257")} for b in bars],
-                "realEnd": real_end,
-                "realEndingId": real["id"],
-                "nodes": nodes,
-                "endings": [{"id": e["id"], "title": e["title"], "sub": e.get("sub", ""), "tone": e.get("tone", ""),
-                             "rule": e.get("rule", "always"), "real": bool(e.get("real"))} for e in endings],
-                "review": review,
-                "theme": theme,
-                # 审核人只看真实内容问题（选项被剔除的原因）；自动校准是内部技术细节，单独留存
-                "review_marks": drop_reasons[:4],
-                "calib_notes": calib_notes,
-            }
-            # spec: product-review-gate——产物落草稿，正式列由审核 approve 写入
-            from .product_gate import submit_draft
-            if submit_draft(s, lesson, "sandbox", sandbox) is None:
-                drop_reasons[:4] and drop_reasons.append("已有在途待审草稿，本次产物未入队")
-            lesson.updated_at = _now()
-            _set(s, _stage(s, lesson_id, 104), "done", output={"marks": drop_reasons[:4] + calib_notes})
-            s.commit()
+        store.stage_upsert(lesson_id, 104, "running")
+        lesson = store.get_lesson(lesson_id)
+        theme = (lesson.get("content_json") or {}).get("theme") or "default"
+        real_end = sc.walk_hist_path(nodes, bars)
+        real = next((e for e in endings if e.get("real")), endings[-1])
+        # 节点坐标自动布局（数据可缺省）：按 stage 均分单行排布
+        for i, node in enumerate(nodes):
+            node.setdefault("x", _LAYOUT_X[min(i, len(_LAYOUT_X) - 1)])
+            node.setdefault("y", 260)
+            node.setdefault("stage", i + 1)
+            node["id"] = f"N{node['stage']}"
+            # 印章兜底：Agent 未产 seal 时取势力名/关口名首字
+            node.setdefault("seal", (node.get("ownerName") or node.get("title") or "关")[:1])
+        if "time" in real_end:
+            real_end["time"] = 100
+        sandbox = {
+            "meta": {"title": f"{topic} · 沙盘演练", "era": str(sit.get("era") or "")},
+            "palette": {f["id"]: f["color"] for f in (sit.get("factions") or [])},
+            "timeLabels": (sit.get("timeLabels") or ["", "", "", ""])[:4],
+            "intro": str(sit.get("intro") or "")[:60],
+            "bars": [{"id": b["id"], "name": b["name"], "v": b["v"], "color": b.get("color", "#6b6257")} for b in bars],
+            "realEnd": real_end,
+            "realEndingId": real["id"],
+            "nodes": nodes,
+            "endings": [{"id": e["id"], "title": e["title"], "sub": e.get("sub", ""), "tone": e.get("tone", ""),
+                         "rule": e.get("rule", "always"), "real": bool(e.get("real"))} for e in endings],
+            "review": review,
+            "theme": theme,
+            # 审核人只看真实内容问题（选项被剔除的原因）；自动校准是内部技术细节，单独留存
+            "review_marks": drop_reasons[:4],
+            "calib_notes": calib_notes,
+        }
+        # spec: product-review-gate——产物落草稿，正式列由审核 approve 写入
+        submitted = store.submit_draft(lesson_id, "sandbox", sandbox)
+        if not submitted:
+            drop_reasons[:4] and drop_reasons.append("已有在途待审草稿，本次产物未入队")
+        store.update_lesson(lesson_id, {"updated_at": store.now_iso()})
+        store.stage_upsert(lesson_id, 104, "done", output={"marks": drop_reasons[:4] + calib_notes})
     except Exception as e:  # noqa: BLE001  落库失败 fail closed，绝不留下 generating 卡死
-        with SessionLocal() as s:
-            _fail(s, lesson_id, 104, f"落库失败: {e}")
+        store.fail_stage(lesson_id, 104, "sandbox", f"落库失败: {e}")
         return
 
 

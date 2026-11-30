@@ -32,31 +32,39 @@ def _package(s, lesson: Lesson) -> dict | None:
 
 @router.post("/{lesson_id}/inquiry", status_code=202)
 def generate_inquiry(lesson_id: str, background_tasks: BackgroundTasks):
-    if _cb_inquiry() is not None:
-        raise HTTPException(503, "深度探究生成依赖流水线，CloudBase 驱动尚未迁移（B5b）")
+    from ..pipeline import store
+    from ..pipeline.materials import MIN_SOURCES, collecting, count_sources
     from ..pipeline.runner import reset_stages
     from ..pipeline.inquiry_runner import run_inquiry_pipeline
 
-    with SessionLocal() as s:
-        lesson = s.get(Lesson, lesson_id)
-        if not lesson:
-            raise HTTPException(404, "lesson 不存在")
-        # 四产物平级：生成只看素材底座就绪，不看导读状态
-        from ..pipeline.materials import MIN_SOURCES, collecting, count_sources
-        if collecting(s, lesson_id):
-            raise HTTPException(409, "素材采集中，请稍后再生成深度探究")
-        n = count_sources(s, lesson_id)
-        if n < MIN_SOURCES:
-            raise HTTPException(400, f"素材不足（当前 {n} 条，至少需要 {MIN_SOURCES} 条），请先在素材底座补采")
-        # 原子抢占（P1 竞态修复）：并发双触发只有一个能置 generating
-        claimed = s.execute(
-            update(Lesson)
-            .where(Lesson.id == lesson_id,
-                   func.coalesce(Lesson.inquiry_status, "") != "generating")
-            .values(inquiry_status="generating"))
-        s.commit()
-        if claimed.rowcount == 0:
-            raise HTTPException(409, "深度探究正在生成中")
+    lesson = store.get_lesson(lesson_id)
+    if not lesson:
+        raise HTTPException(404, "lesson 不存在")
+    # 四产物平级：生成只看素材底座就绪，不看导读状态
+    if collecting(lesson_id):
+        raise HTTPException(409, "素材采集中，请稍后再生成深度探究")
+    n = count_sources(lesson_id)
+    if n < MIN_SOURCES:
+        raise HTTPException(400, f"素材不足（当前 {n} 条，至少需要 {MIN_SOURCES} 条），请先在素材底座补采")
+    # 原子抢占（P1 竞态修复）：并发双触发只有一个能置 generating
+    if settings.db_driver == "cloudbase":
+        from ..storage_cb import client
+        claimed = bool(client.update(
+            "lessons",
+            filters={"id": f"eq.{lesson_id}",
+                     "or": "or=(inquiry_status.neq.generating,inquiry_status.is.null)"},
+            payload={"inquiry_status": "generating"}))
+    else:
+        with SessionLocal() as s:
+            claimed = s.execute(
+                update(Lesson)
+                .where(Lesson.id == lesson_id,
+                       func.coalesce(Lesson.inquiry_status, "") != "generating")
+                .values(inquiry_status="generating"))
+            s.commit()
+            claimed = claimed.rowcount > 0
+    if not claimed:
+        raise HTTPException(409, "深度探究正在生成中")
     reset_stages(lesson_id, 200, 298)  # 清探究工序行（299 是采集哨兵段，不动）
 
     def job():
@@ -247,17 +255,26 @@ def analyze_inquiry_stream(lesson_id: str, angle: str, card_id: str = "", feedba
     if not angle:
         raise HTTPException(400, "angle 不能为空")
     if _cb_inquiry() is not None:
-        # 落库走 save_deep_analysis（inquiry_runner，B5b 迁移）
-        raise HTTPException(503, "深度观点生成依赖流水线落库，CloudBase 驱动尚未迁移（B5b）")
-    with SessionLocal() as s:
-        lesson = s.get(Lesson, lesson_id)
-        if not lesson:
+        # 落库走 save_deep_analysis（inquiry_runner，已驱动无关）
+        from ..storage_cb.lessons import get as _get
+        lesson = _get(lesson_id)
+        if lesson is None:
             raise HTTPException(404, "lesson 不存在")
-        pkg = _package(s, lesson)
+        pkg = _cb_inquiry().package(lesson_id)
         if not pkg:
             raise HTTPException(400, "视角卡片未就绪，请先生成视角卡")
         cards = pkg.get("cards", [])
-        course_name = lesson.topic
+        course_name = lesson["topic"]
+    else:
+        with SessionLocal() as s:
+            lesson = s.get(Lesson, lesson_id)
+            if not lesson:
+                raise HTTPException(404, "lesson 不存在")
+            pkg = _package(s, lesson)
+            if not pkg:
+                raise HTTPException(400, "视角卡片未就绪，请先生成视角卡")
+            cards = pkg.get("cards", [])
+            course_name = lesson.topic
 
     def gen():
         try:
@@ -326,8 +343,10 @@ def _promote_inquiry_package(s, lesson: Lesson) -> None:
     if d is not None and d.draft_json is not None:
         approve_draft(s, lesson, "inquiry")
     else:
+        from ..pipeline.product_gate import REV_FIELDS
+
         lesson.inquiry_status = "approved"
-        stamp_material_rev(s, lesson, "inquiry")
+        setattr(lesson, REV_FIELDS["inquiry"], stamp_material_rev(lesson.id, "inquiry"))
 
 
 @router.post("/{lesson_id}/inquiry/analyses/{card_id}/approve")

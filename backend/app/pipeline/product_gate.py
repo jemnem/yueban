@@ -32,12 +32,11 @@ REV_FIELDS: dict[str, str] = {
 }
 
 
-def stamp_material_rev(s, lesson: Lesson, product: str) -> str:
-    """记录本次通过所依据的素材池版本（调用方 commit）。"""
+def stamp_material_rev(lesson_id: str, product: str) -> str:
+    """记录本次通过所依据的素材池版本（调用方 commit）。驱动无关（materials 内部分发）。"""
     from .materials import material_rev
 
-    rev = material_rev(s, lesson.id)
-    setattr(lesson, REV_FIELDS[product], rev)
+    rev = material_rev(lesson_id)
     return rev
 
 
@@ -114,7 +113,7 @@ def approve_draft(s, lesson: Lesson, product: str) -> ContentDraft:
         raise ValueError(f"{product} 新版本仍在生成中，请稍后再试")
     setattr(lesson, PRODUCT_FIELDS[product][1], draft.draft_json)
     setattr(lesson, PRODUCT_FIELDS[product][0], "approved")
-    stamp_material_rev(s, lesson, product)
+    setattr(lesson, REV_FIELDS[product], stamp_material_rev(lesson.id, product))
     draft.status = "approved"
     draft.decided_at = utcnow()
     lesson.updated_at = utcnow()

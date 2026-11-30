@@ -221,9 +221,9 @@ def review_workbench(lesson_id: str, response: Response = None) -> dict:
     with SessionLocal() as s:
         lesson = _get_lesson(s, lesson_id)
         _heal_stale_reservations(s, lesson_id)
-        n, chars = material_stats(s, lesson_id)
+        n, chars = material_stats(lesson_id)
         sufficient = material_sufficient(n, chars)
-        rev = material_rev(s, lesson_id)
+        rev = material_rev(lesson_id)
         report = lesson.acquisition_json or {}
         coverage = report.get("coverage") or []
         fetched_at = s.scalar(select(func.max(Source.fetched_at)).where(
@@ -233,7 +233,7 @@ def review_workbench(lesson_id: str, response: Response = None) -> dict:
             .where(GenerationTask.lesson_id == lesson_id,
                    GenerationTask.stage.between(300, 399))
             .order_by(GenerationTask.stage)).all()
-        collecting_now = collecting(s, lesson_id)
+        collecting_now = collecting(lesson_id)
 
         products = []
         for product in PRODUCTS:
@@ -277,7 +277,7 @@ def review_workbench(lesson_id: str, response: Response = None) -> dict:
                 "has_report": bool(report),
                 "global_supplement": report.get("global_supplement"),
                 # 事实基座摘要：与素材摘要同卡展示（工作台不出现第二层可见结构）
-                "facts": facts_summary(s, lesson),
+                "facts": facts_summary(lesson_id),
             },
             "collection": {
                 "collecting": collecting_now,
@@ -507,7 +507,7 @@ def review_approve(lesson_id: str, product: str) -> dict:
               and _field(lesson, product, "json") is not None):
             # 已撤回产物（内容在正式列，无草稿）：审核通过 = 状态回 approved + 重盖素材版本
             setattr(lesson, PRODUCT_FIELDS[product][0], "approved")
-            stamp_material_rev(s, lesson, product)
+            setattr(lesson, REV_FIELDS[product], stamp_material_rev(lesson_id, product))
         else:
             raise HTTPException(400, f"{product} 无可审核内容")
         s.commit()
@@ -524,8 +524,14 @@ def review_reject(lesson_id: str, product: str, body: RejectBody,
         raise HTTPException(400, "驳回意见必填（将作为 AI 重写要求）")
     cb = _cb_review()
     if cb is not None:
-        # 驳回留档（reject_product RPC，原子）；随后的重生成派发依赖 pipeline（B5）
-        raise HTTPException(503, "驳回重生成依赖生成流水线，CloudBase 驱动尚未迁移（B5）")
+        # 驳回留档（reject_product RPC，原子）：未过审产物置 generating；
+        # 已通过产物保持 approved（旧版继续可见可玩），RPC 补预约草稿表征「新版在途」
+        now_iso = utcnow().isoformat()
+        result = cb.reject(lesson_id, product, note, now_iso)
+        engine = _dispatch_regen(background_tasks, lesson_id, product, note)
+        return {"lesson_id": lesson_id, "product": product,
+                "status": "generating", "engine": engine, "feedback_note": note,
+                "reservation": result}
     with SessionLocal() as s:
         lesson = _get_lesson(s, lesson_id)
         if pending_draft(s, lesson_id, product) is None:
@@ -540,15 +546,58 @@ def review_reject(lesson_id: str, product: str, body: RejectBody,
             s.add(ContentDraft(lesson_id=lesson_id, product=product, draft_json=None,
                                status="pending_review", feedback_note=note))
         s.commit()
+        lesson_id_str = lesson.id
 
     engine = _dispatch_regen(background_tasks, lesson_id, product, note)
-    return {"lesson_id": lesson.id, "product": product,
+    return {"lesson_id": lesson_id_str, "product": product,
             "status": "generating", "engine": engine, "feedback_note": note}
 
 
 class RegenerateBody(BaseModel):
     note: str = ""  # 选填：空则按产物/模式的默认语义重做
     mode: str = "rewrite"  # script: patch=基于当前剧本局部调整 / rewrite=整篇重写
+
+
+def _rest_regen_reserve(lesson_id: str, product: str, note: str) -> None:
+    """REST 顺序实现重生成预约流转（对齐 SQLA 事务语义；单 worker 下竞争窗口等价）：
+    - 在途内容草稿 → 留档 rejected；未过审产物置 generating / 已过审补预约草稿
+    - approved → 预约新草稿（正式列不动，旧版保持可见可玩）
+    - pending_review 无草稿（撤回回来的正式内容）→ 预约 + generating"""
+    from ..storage_cb import client
+    from ..storage_cb.review import DRAFTS, PRODUCT_COLS, insert_reservation, pending_draft as _cb_pending
+    from ..pipeline import store as _store
+
+    lesson = _store.get_lesson(lesson_id)
+    if lesson is None:
+        raise HTTPException(404, "课件不存在")
+    status_col = PRODUCT_COLS[product][0]
+    cur = lesson.get(status_col) or ""
+    approved = cur == "approved"
+    now_iso = utcnow().isoformat()
+    pending = _cb_pending(lesson_id, product)
+    if pending is not None:
+        if pending.get("draft_json") is None:
+            raise HTTPException(409, "上一版仍在生成中，请稍后再试")
+        # 当前待审内容留档 → 以提示词重生成全新内容
+        client.update(DRAFTS, filters={"id": "eq.%s" % pending["id"]},
+                      payload={"status": "rejected", "feedback_note": note,
+                               "decided_at": now_iso})
+        if not approved:
+            client.update("lessons", filters={"id": f"eq.{lesson_id}"},
+                          payload={status_col: "generating", "updated_at": now_iso})
+        else:
+            insert_reservation(lesson_id, product, note, now_iso)
+        return
+    if approved:
+        # 已通过：预约新草稿，正式列与 approved 状态均不动（旧版保持可见可玩）
+        insert_reservation(lesson_id, product, note, now_iso)
+        return
+    if cur != "pending_review":
+        raise HTTPException(400, "产物不在待审核状态（未生成或已下线，请走产物页生成入口）")
+    # 无草稿（撤回回来的正式内容）：直接预约重生成
+    insert_reservation(lesson_id, product, note, now_iso)
+    client.update("lessons", filters={"id": f"eq.{lesson_id}"},
+                  payload={status_col: "generating", "updated_at": now_iso})
 
 
 @router.post("/{lesson_id}/{product}/regenerate")
@@ -570,16 +619,40 @@ def review_regenerate(lesson_id: str, product: str, body: RegenerateBody,
     if product == "inquiry":
         # 深度探究不再区分模式：重新生成视角 = 以当前视角卡包为基底做增量补充
         mode = "append"
-    if _cb_review() is not None:
-        # 重生成派发依赖 pipeline（B5）：预约草稿/状态流转随派发一起迁移
-        raise HTTPException(503, "重新生成依赖生成流水线，CloudBase 驱动尚未迁移（B5）")
+    base_script = None
+    base_json = None
+    cb = _cb_review()
+    if cb is not None:
+        if mode in ("patch", "append"):
+            # 基底：优先用户当前正在看的在途草稿，其次正式列
+            from ..pipeline import store as _store
+            from ..storage_cb.review import PRODUCT_COLS
+            lesson = _store.get_lesson(lesson_id)
+            if lesson is None:
+                raise HTTPException(404, "课件不存在")
+            pending = cb.pending_draft(lesson_id, product)
+            json_col = PRODUCT_COLS[product][1]
+            base = (_draft_json(pending) if pending is not None else None) \
+                or lesson.get(json_col)
+            if not isinstance(base, dict) or not base:
+                msg = ("当前还没有视角卡包，请先完成首次生成" if product == "inquiry"
+                       else "当前没有可局部调整的内容，请改用「重新生成」")
+                raise HTTPException(400, msg)
+            if product == "script":
+                base_script = base
+            else:
+                base_json = base
+        _rest_regen_reserve(lesson_id, product, note)
+        _dispatch_regen(background_tasks, lesson_id, product, note, mode=mode,
+                        base_script=base_script, base_json=base_json,
+                        keep_candidates=(mode == "patch"))
+        return {"lesson_id": lesson_id, "product": product,
+                "status": "generating", "engine": "dispatched", "feedback_note": note, "mode": mode}
     with SessionLocal() as s:
         lesson = _get_lesson(s, lesson_id)
         approved = is_approved(lesson, product)
         pending = pending_draft(s, lesson_id, product)
         # 基底：优先用户当前正在看的在途草稿，其次正式列；在 reject/预约新草稿前捕获
-        base_script = None
-        base_json = None
         if mode in ("patch", "append"):
             base = (pending.draft_json if pending is not None and pending.draft_json
                     else _field(lesson, product, "json"))
@@ -661,38 +734,85 @@ def review_regenerate_all(lesson_id: str, body: RegenerateAllBody,
     - 未生成过的产物不批量代劳（素材就绪后由各自卡片单独发起）。"""
     note = (body.note or "").strip() or "基于最新素材重新生成"
     targets = [p for p in (body.products or list(PRODUCTS)) if p in PRODUCT_FIELDS]
-    if _cb_review() is not None:
-        raise HTTPException(503, "批量重建依赖生成流水线，CloudBase 驱动尚未迁移（B5）")
+    cb = _cb_review()
     dispatched: list[str] = []
     skipped: list[dict] = []
-    with SessionLocal() as s:
-        lesson = _get_lesson(s, lesson_id)
+    if cb is not None:
+        from ..storage_cb import client
+        from ..storage_cb.review import PRODUCT_COLS, pending_draft as _cb_pending
+        from ..pipeline import store as _store
+
+        lesson = _store.get_lesson(lesson_id)
+        if lesson is None:
+            raise HTTPException(404, "课件不存在")
+        now_iso = utcnow().isoformat()
+        statuses = {p: (lesson.get(PRODUCT_COLS[p][0]) or "") for p in targets}
         for product in targets:
-            status = getattr(lesson, PRODUCT_FIELDS[product][0]) or ""
+            status_col = PRODUCT_COLS[product][0]
+            status = statuses[product]
             if status == "generating":
                 skipped.append({"product": product, "reason": "正在生成中"})
                 continue
             if status == "approved":
-                withdraw_product(s, lesson, product)
-                status = "pending_review"
+                # 撤回（条件更新防竞态，同 cb.withdraw）
+                rows = client.update("lessons",
+                                     filters={"id": f"eq.{lesson_id}",
+                                              status_col: "eq.approved"},
+                                     payload={status_col: "pending_review",
+                                              "updated_at": now_iso})
+                if rows:
+                    status = "pending_review"
+                    statuses[product] = status
             if status == "":
                 skipped.append({"product": product, "reason": "尚未生成，请单独发起"})
                 continue
             if status not in ("pending_review", "failed"):
                 skipped.append({"product": product, "reason": "状态不支持重新生成"})
                 continue
-            pending = pending_draft(s, lesson_id, product)
-            if pending is not None and pending.draft_json is None:
+            pending = _cb_pending(lesson_id, product)
+            if pending is not None and pending.get("draft_json") is None:
                 skipped.append({"product": product, "reason": "上一版仍在生成"})
                 continue
             if pending is not None:
-                reject_draft(s, lesson, product, note)
-            if pending_draft(s, lesson_id, product) is None:
-                s.add(ContentDraft(lesson_id=lesson_id, product=product, draft_json=None,
-                                   status="pending_review", feedback_note=note))
-            setattr(lesson, PRODUCT_FIELDS[product][0], "generating")
+                client.update("content_drafts",
+                              filters={"id": "eq.%s" % pending["id"]},
+                              payload={"status": "rejected", "feedback_note": note,
+                                       "decided_at": now_iso})
+            if _cb_pending(lesson_id, product) is None:
+                cb.insert_reservation(lesson_id, product, note, now_iso)
+            client.update("lessons", filters={"id": f"eq.{lesson_id}"},
+                          payload={status_col: "generating", "updated_at": now_iso})
+            statuses[product] = "generating"
             dispatched.append(product)
-        s.commit()
+    else:
+        with SessionLocal() as s:
+            lesson = _get_lesson(s, lesson_id)
+            for product in targets:
+                status = getattr(lesson, PRODUCT_FIELDS[product][0]) or ""
+                if status == "generating":
+                    skipped.append({"product": product, "reason": "正在生成中"})
+                    continue
+                if status == "approved":
+                    withdraw_product(s, lesson, product)
+                    status = "pending_review"
+                if status == "":
+                    skipped.append({"product": product, "reason": "尚未生成，请单独发起"})
+                    continue
+                if status not in ("pending_review", "failed"):
+                    skipped.append({"product": product, "reason": "状态不支持重新生成"})
+                    continue
+                pending = pending_draft(s, lesson_id, product)
+                if pending is not None and pending.draft_json is None:
+                    skipped.append({"product": product, "reason": "上一版仍在生成"})
+                    continue
+                if pending is not None:
+                    reject_draft(s, lesson, product, note)
+                if pending_draft(s, lesson_id, product) is None:
+                    s.add(ContentDraft(lesson_id=lesson_id, product=product, draft_json=None,
+                                       status="pending_review", feedback_note=note))
+                setattr(lesson, PRODUCT_FIELDS[product][0], "generating")
+                dispatched.append(product)
+            s.commit()
 
     for product in dispatched:
         _dispatch_regen(background_tasks, lesson_id, product, note)

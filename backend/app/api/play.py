@@ -341,18 +341,24 @@ def play_analyze_stream(lesson_id: str, angle: str, x_user_key: str = Header(def
     angle = (angle or "").strip()[:40]
     if not angle:
         raise HTTPException(400, "angle 不能为空")
-    if settings.db_driver == "cloudbase":
-        from ..storage_cb import lessons as cb_lessons
-        cb_lessons.assert_pipeline_ready()  # 落库走 inquiry_runner 闸门（B5 迁移后解锁）
     _check_analyze_quota(x_user_key)
-    with SessionLocal() as s:
-        lesson = _published_or_404(s, lesson_id)
+    if settings.db_driver == "cloudbase":
+        lesson = _published_row_or_404(lesson_id)
         if not _user_finished(lesson_id, x_user_key):
             raise HTTPException(403, "完局第一折后解锁深度探究")
-        if (lesson.inquiry_status or "") != "approved" or not lesson.inquiry_json:
+        if (lesson.get("inquiry_status") or "") != "approved" or not lesson.get("inquiry_json"):
             raise HTTPException(400, "深度探究未就绪")
-        cards = lesson.inquiry_json.get("cards", [])
-        course_name = lesson.topic
+        cards = lesson["inquiry_json"].get("cards", [])
+        course_name = lesson["topic"]
+    else:
+        with SessionLocal() as s:
+            lesson = _published_or_404(s, lesson_id)
+            if not _user_finished(lesson_id, x_user_key):
+                raise HTTPException(403, "完局第一折后解锁深度探究")
+            if (lesson.inquiry_status or "") != "approved" or not lesson.inquiry_json:
+                raise HTTPException(400, "深度探究未就绪")
+            cards = lesson.inquiry_json.get("cards", [])
+            course_name = lesson.topic
 
     def gen():
         try:

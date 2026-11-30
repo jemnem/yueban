@@ -49,30 +49,40 @@ def _lesson_sources(s, lesson_id: str) -> list[dict]:
 @router.post("/{lesson_id}/script", status_code=202)
 def generate_script(lesson_id: str, background_tasks: BackgroundTasks):
     """触发生成剧本杀（课件须 ready；生成中 409）"""
-    if _cb_review() is not None:
-        raise HTTPException(503, "剧本生成依赖流水线，CloudBase 驱动尚未迁移（B5）")
+    from ..pipeline import store
+    from ..pipeline.materials import MIN_SOURCES, collecting, count_sources
     from ..pipeline.runner import reset_stages
     from ..pipeline.script_runner import run_script_pipeline
 
-    with SessionLocal() as s:
-        # 四产物平级：生成只看素材底座就绪，不看导读状态
-        from ..pipeline.materials import MIN_SOURCES, collecting, count_sources
-        lesson = _get_lesson(s, lesson_id)
-        if collecting(s, lesson_id):
-            raise HTTPException(409, "素材采集中，请稍后再生成剧本杀")
-        n = count_sources(s, lesson_id)
-        if n < MIN_SOURCES:
-            raise HTTPException(400, f"素材不足（当前 {n} 条，至少需要 {MIN_SOURCES} 条），请先在素材底座补采")
-        # 原子抢占（P1 竞态修复）：check-then-set 在并发双击下双方都能通过 → 双流水线撞
-        # GenerationTask 唯一约束卡死 generating；UPDATE ... WHERE 守卫保证只有一个胜者
-        claimed = s.execute(
-            update(Lesson)
-            .where(Lesson.id == lesson_id,
-                   func.coalesce(Lesson.script_status, "") != "generating")
-            .values(script_status="generating"))
-        s.commit()
-        if claimed.rowcount == 0:
-            raise HTTPException(409, "剧本杀正在生成中")
+    # 四产物平级：生成只看素材底座就绪，不看导读状态
+    lesson = store.get_lesson(lesson_id)
+    if not lesson:
+        raise HTTPException(404, "lesson 不存在")
+    if collecting(lesson_id):
+        raise HTTPException(409, "素材采集中，请稍后再生成剧本杀")
+    n = count_sources(lesson_id)
+    if n < MIN_SOURCES:
+        raise HTTPException(400, f"素材不足（当前 {n} 条，至少需要 {MIN_SOURCES} 条），请先在素材底座补采")
+    # 原子抢占（P1 竞态修复）：check-then-set 在并发双击下双方都能通过 → 双流水线撞
+    # GenerationTask 唯一约束卡死 generating；UPDATE ... WHERE 守卫保证只有一个胜者
+    if settings.db_driver == "cloudbase":
+        from ..storage_cb import client
+        claimed = bool(client.update(
+            "lessons",
+            filters={"id": f"eq.{lesson_id}",
+                     "or": "or=(script_status.neq.generating,script_status.is.null)"},
+            payload={"script_status": "generating"}))
+    else:
+        with SessionLocal() as s:
+            claimed = s.execute(
+                update(Lesson)
+                .where(Lesson.id == lesson_id,
+                       func.coalesce(Lesson.script_status, "") != "generating")
+                .values(script_status="generating"))
+            s.commit()
+            claimed = claimed.rowcount > 0
+    if not claimed:
+        raise HTTPException(409, "剧本杀正在生成中")
     reset_stages(lesson_id, 400, 499)  # 清剧本杀工序行（防进度条重放上一轮 done）
 
     def job():
@@ -166,28 +176,44 @@ def review_script(lesson_id: str, body: ReviewBody, background_tasks: Background
             from ..storage_cb.review import material_rev
             cb.approve(lesson_id, "script", material_rev(lesson), _now().isoformat())
             return {"status": "approved"}
-        # reject：封顶/重跑均依赖 pipeline（B5）
-        raise HTTPException(503, "剧本驳回重生成依赖流水线，CloudBase 驱动尚未迁移（B5）")
-    from ..pipeline.product_gate import approve_draft, pending_draft, reject_draft
+        # reject：封顶/重跑（pipeline 已迁移，顺序实现）
+        from ..storage_cb import client as cb_client
 
-    with SessionLocal() as s:
-        lesson = _get_lesson(s, lesson_id)
-        draft = pending_draft(s, lesson_id, "script")
-        if lesson.script_status != "pending_review" or draft is None:
-            raise HTTPException(400, f"剧本不在待审核状态（当前 {lesson.script_status or 'draft'}）")
-        if body.action == "approve":
-            approve_draft(s, lesson, "script")
-            s.commit()
-            return {"status": "approved"}
-        # reject：已打回过一次 → failed（封顶）；否则草稿留档意见并后台重跑
-        if (draft.draft_json or {}).get("review_rejected"):
-            lesson.script_status = "failed"
-            reject_draft(s, lesson, "script", body.note or "审核未通过，请整改")
-            s.commit()
+        note = body.note or "审核未通过，请整改"
+        now_iso = _now().isoformat()
+        draft_payload = {"status": "rejected", "feedback_note": note, "decided_at": now_iso}
+        if (draft.get("draft_json") or {}).get("review_rejected"):
+            # 已打回过一次 → failed（封顶）
+            cb_client.update("lessons", filters={"id": f"eq.{lesson_id}"},
+                             payload={"script_status": "failed", "updated_at": now_iso})
+            cb_client.update("content_drafts", filters={"id": f"eq.{draft['id']}"},
+                             payload=draft_payload)
             return {"status": "failed"}
-        reject_draft(s, lesson, "script", body.note or "审核未通过，请整改")
-        lesson.script_status = "generating"
-        s.commit()
+        cb_client.update("content_drafts", filters={"id": f"eq.{draft['id']}"},
+                         payload=draft_payload)
+        cb_client.update("lessons", filters={"id": f"eq.{lesson_id}"},
+                         payload={"script_status": "generating", "updated_at": now_iso})
+    else:
+        from ..pipeline.product_gate import approve_draft, pending_draft, reject_draft
+
+        with SessionLocal() as s:
+            lesson = _get_lesson(s, lesson_id)
+            draft = pending_draft(s, lesson_id, "script")
+            if lesson.script_status != "pending_review" or draft is None:
+                raise HTTPException(400, f"剧本不在待审核状态（当前 {lesson.script_status or 'draft'}）")
+            if body.action == "approve":
+                approve_draft(s, lesson, "script")
+                s.commit()
+                return {"status": "approved"}
+            # reject：已打回过一次 → failed（封顶）；否则草稿留档意见并后台重跑
+            if (draft.draft_json or {}).get("review_rejected"):
+                lesson.script_status = "failed"
+                reject_draft(s, lesson, "script", body.note or "审核未通过，请整改")
+                s.commit()
+                return {"status": "failed"}
+            reject_draft(s, lesson, "script", body.note or "审核未通过，请整改")
+            lesson.script_status = "generating"
+            s.commit()
 
     def job():
         try:

@@ -1,8 +1,7 @@
 """lessons / sources 的 CloudBase PG REST 实现（P2-B2）。
 
-对应 SQLAlchemy 路径：api/catalog.py、api/lessons.py（CRUD 与素材读写端点；
-生成/采集编排端点仍走 SQLA，B4/B5 迁移后统一）。返回 dict（= REST JSON 行），
-字段名与 ORM 列名一致，JSONB 列直接是嵌套对象。
+对应 SQLAlchemy 路径：api/catalog.py、api/lessons.py（CRUD 与素材读写端点）。
+返回 dict（= REST JSON 行），字段名与 ORM 列名一致，JSONB 列直接是嵌套对象。
 """
 from datetime import datetime
 
@@ -11,15 +10,6 @@ from . import client
 LESSONS = "lessons"
 SOURCES = "sources"
 TASKS = "generation_tasks"
-
-# 生成/采集编排端点依赖 pipeline（SessionLocal），cloudbase 分支统一明确拒绝，
-# 待 B4/B5 迁移完成后移除本守卫
-_NOT_MIGRATED = "该端点依赖生成流水线，CloudBase 驱动尚未迁移（B4/B5）"
-
-
-def assert_pipeline_ready() -> None:
-    from fastapi import HTTPException
-    raise HTTPException(503, _NOT_MIGRATED)
 
 
 def get(lesson_id: str) -> dict | None:

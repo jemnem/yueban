@@ -182,8 +182,9 @@ def main() -> int:
     assert r.status_code == 200 and r.json()["content"] == "正文"
     r = tc.get(f"/api/play/{lid}/inquiry/analyze/stream", params={"angle": "x"},
                headers={"X-User-Key": "pilot-user"})
-    assert r.status_code == 503  # inquiry_runner 未迁（B5），明确拒绝而非误触 SQLA
-    print("[21] 深度观点读取 + analyze 守卫 503 OK")
+    # B5b 后守卫已移除：深度探究未就绪（inquiry_status 空）→ 400 走 REST 前置，不误触 SQLA
+    assert r.status_code == 400, f"实际 {r.status_code}: {r.text[:200]}"
+    print("[21] 深度观点读取 + analyze REST 前置 OK（未就绪 400）")
 
     # ---------- P2-B4：审核闸门（RPC 原子）+ 画布乐观锁 ----------
     import secrets as _secrets
@@ -235,14 +236,56 @@ def main() -> int:
         assert e.status_code == 400
     print("[25] withdraw OK（条件更新 + 重复撤回 400）")
 
-    # reject / regenerate / regenerate-all：pipeline 派发未迁（B5）→ 503
-    for path, payload in (
-            (f"/api/review/{lid}/content/reject", {"note": "x"}),
-            (f"/api/review/{lid}/content/regenerate", {}),
-            (f"/api/review/{lid}/regenerate-all", {})):
-        r = tc.post(path, json=payload, headers=H)
-        assert r.status_code == 503, f"{path} 应 503，得到 {r.status_code}"
-    print("[26] reject/regenerate 503 守卫 OK")
+    # reject / regenerate / regenerate-all：B5b 后走 REST 流转 + pipeline 派发
+    from app.pipeline import runner as _runner_mod
+    ran = {}
+    _orig_run_pipeline = _runner_mod.run_pipeline
+    _runner_mod.run_pipeline = lambda lid_, source_ids=None, feedback="", audit_sources=True: \
+        ran.update({"lid": lid_, "fb": feedback, "audit": audit_sources})
+
+    # reject：在途草稿留档 → 未过审置 generating（reject_product RPC）→ 派发主管线
+    cb_client.update("lessons", filters={"id": f"eq.{lid}"}, payload={"status": "pending_review"})
+    did2 = cb_client.insert("content_drafts", [{
+        "lesson_id": lid, "product": "content", "status": "pending_review",
+        "draft_json": {"sections": []}}])[0]["id"]
+    r = tc.post(f"/api/review/{lid}/content/reject", json={"note": "整改意见"}, headers=H)
+    assert r.status_code == 200 and r.json()["status"] == "generating", r.text[:200]
+    row = cb_client.select("lessons", filters={"id": f"eq.{lid}"})[0]
+    assert row["status"] == "generating"
+    d = cb_client.select("content_drafts", filters={"id": f"eq.{did2}"})[0]
+    assert d["status"] == "rejected" and d["feedback_note"] == "整改意见"
+    assert ran["lid"] == lid and ran["audit"] is False  # 重跑主管线（不复核素材）
+    print("[26] reject REST 流转 + 派发 OK")
+
+    r = tc.post(f"/api/review/{lid}/content/reject", json={"note": "x"}, headers=H)
+    assert r.status_code == 400, f"reject 无草稿 实际 {r.status_code}: {r.text[:300]}"  # generating 无草稿 → RPC 业务错误映射
+    r = tc.post(f"/api/review/{lid}/sandbox/regenerate", json={}, headers=H)
+    assert r.status_code == 400, f"sandbox regenerate 实际 {r.status_code}: {r.text[:300]}"  # sandbox 未生成（status 空）→ 400
+    r = tc.post(f"/api/review/{lid}/content/regenerate", json={}, headers=H)
+    assert r.status_code == 400, f"content regenerate 实际 {r.status_code}: {r.text[:300]}"  # generating 状态不支持（走审核操作条）
+    # regenerate：script 已 approved（游玩试点上架课件）→ 预约新草稿（旧版保持可见）+ 派发
+    from app.pipeline import script_runner as _script_mod
+    ran_script = {}
+    _orig_script_run = _script_mod.run_script_pipeline
+    _script_mod.run_script_pipeline = lambda lid_, **kw: ran_script.update({"lid": lid_, **kw})
+    _script_mod.fail_script = lambda *a, **k: None
+    r = tc.post(f"/api/review/{lid}/script/regenerate", json={"note": "重写剧本"}, headers=H)
+    assert r.status_code == 200 and r.json()["status"] == "generating", \
+        f"script regenerate 实际 {r.status_code}: {r.text[:300]}"
+    res = cb_client.select("content_drafts", filters={"lesson_id": f"eq.{lid}",
+                                                      "product": "eq.script",
+                                                      "status": "eq.pending_review"})
+    assert len(res) == 1 and res[0]["draft_json"] is None  # 预约草稿（draft_json=NULL）
+    assert cb_client.select("lessons", filters={"id": f"eq.{lid}"})[0]["script_status"] == "approved"
+    assert ran_script["lid"] == lid and ran_script["reuse_candidates"] is False
+    cb_client.update("content_drafts", filters={"id": f"eq.{res[0]['id']}"},
+                     payload={"status": "rejected"})  # 清预约草稿（防后续断言串扰）
+    r = tc.post(f"/api/review/{lid}/regenerate-all", json={"products": ["sandbox"]}, headers=H)
+    assert r.status_code == 200 and r.json()["dispatched"] == []  # 未生成过 → skipped
+    print("[26] reject/regenerate/regenerate-all REST 流转 OK")
+    _script_mod.run_script_pipeline = _orig_script_run
+    _runner_mod.run_pipeline = _orig_run_pipeline
+    cb_client.update("lessons", filters={"id": f"eq.{lid}"}, payload={"status": "pending_review"})
 
     # heal_stale：超时预约草稿（created_at = 16 分钟前）→ 自愈 rejected
     stale_did = cb_client.insert("content_drafts", [{
@@ -415,6 +458,97 @@ def main() -> int:
     cb_client.delete("quota_counters", filters={"key": "like.analyze:pilot-user:*"})
     assert cb_client.select("play_sessions", filters={"lesson_id": f"eq.{lid}"}) == []
     print("[22] B3 探针已清理（FK CASCADE 生效）")
+
+    # ---------- B5b：pipeline.store 驱动无关原语（真网关） ----------
+    from app.pipeline import store as pstore
+    from app.pipeline import facts as pfacts
+    from app.pipeline.materials import material_rev
+
+    lid_b5 = create_lesson({"topic": "B5b pipeline store 试点"})["lesson_id"]
+    now_b5 = utcnow().isoformat()
+
+    # [36] stage_upsert RPC：插入/复用/语义（running 清 finished_at；output 保留）
+    pstore.stage_upsert(lid_b5, 101, "running")
+    row = pstore.stage_get(lid_b5, 101)
+    assert row["status"] == "running" and row["started_at"] and not row["finished_at"]
+    pstore.stage_upsert(lid_b5, 101, "done", output={"nodes": 3})
+    pstore.stage_upsert(lid_b5, 101, "running")  # 重跑：output 保留、finished_at 清空
+    row = pstore.stage_get(lid_b5, 101)
+    assert row["output_json"] == {"nodes": 3} and row["finished_at"] is None
+    pstore.stage_upsert(lid_b5, 101, "done", output={"nodes": 3}, retried=1)
+    assert pstore.stage_get(lid_b5, 101)["retried"] == 1
+    pstore.stage_patch_output(lid_b5, 101, {"nodes": 3, "dropped_era": ["清"]})
+    assert pstore.stage_get(lid_b5, 101)["output_json"]["dropped_era"] == ["清"]
+    assert [r["stage"] for r in pstore.stages_between(lid_b5, 100, 199)] == [101]
+    print("[36] stage_upsert/stage_get/patch_output/stages_between OK（RPC 原子）")
+
+    # [37] fail_stage RPC：非 approved → 产物状态 failed
+    pstore.fail_stage(lid_b5, 104, "sandbox", "落库失败: 结构守卫")
+    assert pstore.get_lesson(lid_b5)["sandbox_status"] == "failed"
+    assert pstore.stage_get(lid_b5, 104)["status"] == "failed"
+    print("[37] fail_stage（非 approved）OK（产物状态联动 failed）")
+
+    # [38] fail_stage RPC：approved → 预约草稿结束，正式状态保持
+    cb_client.update("lessons", filters={"id": f"eq.{lid_b5}"},
+                     payload={"sandbox_status": "approved"})
+    cb_client.insert("content_drafts", [{"lesson_id": lid_b5, "product": "sandbox",
+                                         "draft_json": None, "status": "pending_review",
+                                         "feedback_note": "重生成预约", "created_at": now_b5}])
+    pstore.fail_stage(lid_b5, 104, "sandbox", "重生成失败")
+    draft_row = cb_client.select("content_drafts",
+                                 filters={"lesson_id": f"eq.{lid_b5}", "product": "eq.sandbox"})[0]
+    assert draft_row["status"] == "rejected" and "生成失败" in draft_row["feedback_note"]
+    assert pstore.get_lesson(lid_b5)["sandbox_status"] == "approved"  # 正式版保持可见
+    print("[38] fail_stage（approved 预约草稿收尾）OK")
+
+    # [39] submit_draft REST 三分支：新建入队 / 互斥 / 履约
+    cb_client.update("lessons", filters={"id": f"eq.{lid_b5}"},
+                     payload={"sandbox_status": ""})  # [38] 保持 approved，此处复位走新建分支
+    assert pstore.submit_draft(lid_b5, "sandbox", {"nodes": []}) is True
+    assert pstore.get_lesson(lid_b5)["sandbox_status"] == "pending_review"
+    cb_client.update("lessons", filters={"id": f"eq.{lid_b5}"},
+                     payload={"sandbox_status": "generating"})
+    assert pstore.submit_draft(lid_b5, "sandbox", {"nodes": [1]}) is False  # 互斥
+    assert pstore.get_lesson(lid_b5)["sandbox_status"] == "pending_review"  # 卡死自愈
+    drafts = cb_client.select("content_drafts",
+                              filters={"lesson_id": f"eq.{lid_b5}", "product": "eq.sandbox",
+                                       "status": "eq.pending_review"})
+    assert len(drafts) == 1 and drafts[0]["draft_json"] == {"nodes": []}  # 未被覆盖
+    cb_client.update("content_drafts", filters={"id": f"eq.{drafts[0]['id']}"},
+                     payload={"status": "rejected"})
+    cb_client.update("lessons", filters={"id": f"eq.{lid_b5}"},
+                     payload={"sandbox_status": "approved"})
+    cb_client.insert("content_drafts", [{"lesson_id": lid_b5, "product": "sandbox",
+                                         "draft_json": None, "status": "pending_review",
+                                         "feedback_note": "预约", "created_at": now_b5}])
+    assert pstore.submit_draft(lid_b5, "sandbox", {"nodes": [9]}) is True  # 履约
+    row = cb_client.select("content_drafts", filters={"lesson_id": f"eq.{lid_b5}",
+                                                      "product": "eq.sandbox",
+                                                      "status": "eq.pending_review"})[0]
+    assert row["draft_json"] == {"nodes": [9]}
+    assert pstore.get_lesson(lid_b5)["sandbox_status"] == "approved"  # approved 状态不动
+    print("[39] submit_draft（新建/互斥/履约）OK")
+
+    # [40] acquire_claim RPC + reset_stages + 驱动无关读侧形状
+    from app.storage_cb import client as _c
+    assert _c.rpc("acquire_claim", {"p_lesson_id": lid_b5, "p_cutoff_minutes": 30}) is True
+    assert _c.rpc("acquire_claim", {"p_lesson_id": lid_b5, "p_cutoff_minutes": 30}) is False  # 已占用
+    pstore.reset_stages(lid_b5, 299, 299)  # 哨兵收回
+    assert _c.rpc("acquire_claim", {"p_lesson_id": lid_b5, "p_cutoff_minutes": 30}) is True
+    pstore.reset_stages(lid_b5, 299, 299)
+    lesson_row = pstore.get_lesson(lid_b5)
+    assert lesson_row["topic"] == "B5b pipeline store 试点"
+    assert isinstance(lesson_row["created_at"], str)  # datetime ISO 形状对齐
+    rev_b5 = material_rev(lid_b5)
+    assert rev_b5.startswith("v") and len(rev_b5) == 7
+    assert pfacts.facts_summary(lid_b5)["total"] == 0  # 无事实 → gaps 全维
+    pstore.update_lesson(lid_b5, {"description": "B5b ok"})
+    assert pstore.get_lesson(lid_b5)["description"] == "B5b ok"
+    print("[40] acquire_claim/reset_stages/get_lesson/material_rev/facts_summary OK")
+
+    delete_lesson(lid_b5)
+    assert cb_client.select("content_drafts", filters={"lesson_id": f"eq.{lid_b5}"}) == []
+    print("[23] B5b 探针已清理（FK CASCADE 生效）")
     return 0
 
 
