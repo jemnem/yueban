@@ -135,6 +135,61 @@ def main() -> int:
     assert cb_client.select("lessons", filters={"id": f"eq.{lid}"}) == []
     assert cb_client.select("sources", filters={"lesson_id": f"eq.{lid}"}) == []
     print("[17] 课题级联删除 OK（lessons+sources 均清）")
+
+    # ---------- P2-B3：门户游玩主链路（REST 投影 + 完局解锁 + 深度观点） ----------
+    import uuid as _uuid
+    from fastapi.testclient import TestClient
+    from fastapi import Response as _Resp
+    from app.main import app as _app
+
+    tc = TestClient(_app)
+    lid = create_lesson({"topic": "游玩试点"})["lesson_id"]
+    cb_client.update("lessons", filters={"id": f"eq.{lid}"}, payload={
+        "status": "approved", "script_status": "approved", "is_published": True,
+        "published_at": utcnow().isoformat(),
+        "content_json": {"sections": []},
+        "script_json": {"meta": {"title": "t", "era_note": "e", "intro": "i"},
+                        "timeline": [], "characters": [{"id": "c1", "name": "n"}],
+                        "acts": [], "branches": {}, "endings": []}})
+
+    r = tc.get(f"/api/play/{lid}", headers={"X-User-Key": "pilot-user"})
+    assert r.status_code == 200 and r.json()["folds_available"]["script"] is True
+    assert r.json()["finished"] is False and "session_nonce" in r.json()
+    print("[18] 门户 play_data（未完局）OK：折一投影 + 完局门禁关闭")
+
+    cb_client.insert("play_sessions", [{
+        "id": _uuid.uuid4().hex, "lesson_id": lid, "session_type": "script",
+        "user_id": "pilot-user", "abandon_node": "", "verified": True}])
+    r = tc.get(f"/api/play/{lid}", headers={"X-User-Key": "pilot-user"})
+    body = r.json()
+    assert body["finished"] is True and "reveal" in body["folds"] and "content" in body["folds"]
+    print("[19] 完局解锁 OK：折二揭底/导读下发（verified 行驱动）")
+
+    r = tc.get("/api/play/progress", headers={"X-User-Key": "pilot-user"})
+    assert r.json()["progress"].get(lid) is True
+    print("[20] 完局进度 OK（in. 批量查询）")
+
+    cid = _uuid.uuid4().hex
+    cb_client.insert("inquiry_cards", [{
+        "id": cid, "lesson_id": lid, "student_name": "p", "stance": "角度",
+        "claim": "观点", "evidence_json": {"content": "正文", "cited_cards": []},
+        "origin": "ai", "status": "approved"}])
+    r = tc.get(f"/api/play/{lid}/inquiry", headers={"X-User-Key": "pilot-user"})
+    assert r.status_code == 200 and r.json()["finished"] is True
+    r = tc.get(f"/api/play/{lid}/inquiry/analyses", headers={"X-User-Key": "pilot-user"})
+    assert r.json()["analyses"][0]["card_id"] == cid
+    r = tc.get(f"/api/play/inquiry/cards/{cid}", headers={"X-User-Key": "pilot-user"})
+    assert r.status_code == 200 and r.json()["content"] == "正文"
+    r = tc.get(f"/api/play/{lid}/inquiry/analyze/stream", params={"angle": "x"},
+               headers={"X-User-Key": "pilot-user"})
+    assert r.status_code == 503  # inquiry_runner 未迁（B5），明确拒绝而非误触 SQLA
+    print("[21] 深度观点读取 + analyze 守卫 503 OK")
+
+    # 清理：lessons 删行（FK CASCADE 清 play_sessions/inquiry_cards）+ analyze 配额键
+    delete_lesson(lid)
+    cb_client.delete("quota_counters", filters={"key": "like.analyze:pilot-user:*"})
+    assert cb_client.select("play_sessions", filters={"lesson_id": f"eq.{lid}"}) == []
+    print("[22] B3 探针已清理（FK CASCADE 生效）")
     return 0
 
 

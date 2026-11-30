@@ -7,12 +7,26 @@ from fastapi import APIRouter, Header, HTTPException, Response
 from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from ..config import settings
 from ..db import SessionLocal
 from ..models import Entitlement, Lesson, PlaySession, QuotaCounter, utcnow
 from ..pipeline.product_gate import any_approved, is_approved
 from .nonces import sign_nonce
 
 router = APIRouter(prefix="/api/play", tags=["play"])
+
+
+def _cb_play():
+    """cloudbase 驱动的门户存储层（延迟导入，SQLA 路径零开销）"""
+    from ..storage_cb import play as cb_play
+    return cb_play
+
+
+def _approved_flags(row: dict) -> dict[str, bool]:
+    """REST dict 版产物 approved 判定（content 产物=lessons.status 列）"""
+    return {p: (row.get(f) or "") == "approved"
+            for p, f in (("content", "status"), ("sandbox", "sandbox_status"),
+                         ("script", "script_status"), ("inquiry", "inquiry_status"))}
 
 # 深度分析生成配额（P0-2）：公开 SSE 无鉴权，按 user_key 每日限额防 LLM 费用攻击
 _ANALYZE_DAILY_LIMIT = 30
@@ -76,6 +90,8 @@ def _user_finished(lesson_id: str, user_key: str) -> bool:
     verified 由 stats.py 落库时判定（nonce 签名 + 服务端时长窗 + 决策覆盖），裸"abandon 为空"行不再解锁。"""
     if not user_key:
         return False
+    if settings.db_driver == "cloudbase":
+        return _cb_play().user_finished(lesson_id, user_key)
     with SessionLocal() as s:
         row = s.scalar(select(PlaySession).where(
             PlaySession.lesson_id == lesson_id,
@@ -93,14 +109,19 @@ def _check_analyze_quota(user_key: str) -> None:
     if not user_key:
         raise HTTPException(429, "请先进入剧本杀完局后再使用深度分析")
     key = f"analyze:{user_key}:{utcnow().date().isoformat()}"
-    with SessionLocal() as s:
-        s.execute(
-            pg_insert(QuotaCounter)
-            .values(key=key, count=1)
-            .on_conflict_do_update(index_elements=["key"], set_={"count": QuotaCounter.count + 1})
-        )
-        count = s.scalar(select(QuotaCounter.count).where(QuotaCounter.key == key))
-        s.commit()
+    if settings.db_driver == "cloudbase":
+        from ..storage_cb import quota as cb_quota
+        # 复用 quota_increment RPC：单语句自增+回读，多 worker 一致
+        count = cb_quota.quota_increment(key)
+    else:
+        with SessionLocal() as s:
+            s.execute(
+                pg_insert(QuotaCounter)
+                .values(key=key, count=1)
+                .on_conflict_do_update(index_elements=["key"], set_={"count": QuotaCounter.count + 1})
+            )
+            count = s.scalar(select(QuotaCounter.count).where(QuotaCounter.key == key))
+            s.commit()
     if (count or 0) > _ANALYZE_DAILY_LIMIT:
         raise HTTPException(429, "今日深度分析次数已用完，明天再来吧")
 
@@ -110,6 +131,9 @@ def _check_entitlement(lesson_id: str, user_key: str) -> None:
     V0.2 支付接入时只改此处判定（无行且非免费包 → 403），门户与端点无需重构。"""
     if not user_key:
         return  # 无 user_key：数据期同样放行（匿名可达，spec: player-entitlements）
+    if settings.db_driver == "cloudbase":
+        _cb_play().has_entitlement(lesson_id, user_key)  # 有行/无行：数据期均放行（V0.2 在此改判）
+        return
     with SessionLocal() as s:
         row = s.scalar(select(Entitlement).where(
             Entitlement.lesson_id == lesson_id, Entitlement.user_key == user_key).limit(1))
@@ -123,21 +147,26 @@ def play_progress(x_user_key: str = Header(default="")) -> dict:
     """各上架包完局进度（Me 页轻量探测，P1 修复）：{lesson_id: true}——替代逐包拉全量 play 数据"""
     finished: dict[str, bool] = {}
     if x_user_key:
-        with SessionLocal() as s:
-            _ors = [getattr(Lesson, f) == "approved"
-                    for f in ("status", "sandbox_status", "script_status", "inquiry_status")]
-            lids = [r[0] for r in s.execute(
-                select(Lesson.id).where(Lesson.is_published == True,  # noqa: E712
-                                        or_(*_ors))).all()]
-            if lids:
-                done = s.execute(
-                    select(PlaySession.lesson_id).where(
-                        PlaySession.user_id == x_user_key,
-                        PlaySession.session_type == "script",
-                        PlaySession.abandon_node == "",
-                        PlaySession.verified == True,  # noqa: E712
-                        PlaySession.lesson_id.in_(lids)).distinct()).all()
-                finished = {r[0]: True for r in done}
+        if settings.db_driver == "cloudbase":
+            cb = _cb_play()
+            lids = cb.published_lesson_ids()
+            finished = cb.finished_lessons(x_user_key, lids)
+        else:
+            with SessionLocal() as s:
+                _ors = [getattr(Lesson, f) == "approved"
+                        for f in ("status", "sandbox_status", "script_status", "inquiry_status")]
+                lids = [r[0] for r in s.execute(
+                    select(Lesson.id).where(Lesson.is_published == True,  # noqa: E712
+                                            or_(*_ors))).all()]
+                if lids:
+                    done = s.execute(
+                        select(PlaySession.lesson_id).where(
+                            PlaySession.user_id == x_user_key,
+                            PlaySession.session_type == "script",
+                            PlaySession.abandon_node == "",
+                            PlaySession.verified == True,  # noqa: E712
+                            PlaySession.lesson_id.in_(lids)).distinct()).all()
+                    finished = {r[0]: True for r in done}
     return {"progress": finished}
 
 
@@ -146,6 +175,44 @@ def play_data(lesson_id: str, x_user_key: str = Header(default=""), response: Re
     response.headers["Cache-Control"] = "no-store"  # 同 URL 不同匿名身份数据不同，严禁缓存
     """x-user-key：门户匿名 uuid（localStorage）；匿名即可达，登录用户传派生键。"""
     _check_entitlement(lesson_id, x_user_key)
+    if settings.db_driver == "cloudbase":
+        cb = _cb_play()
+        row = cb.select_lesson(lesson_id)  # 见 storage_cb.play
+        if not row or not row.get("is_published") or not any(_approved_flags(row).values()):
+            raise HTTPException(404, "包不存在或未上架")
+        flags = _approved_flags(row)
+        finished = cb.user_finished(lesson_id, x_user_key)
+        analyses_count = cb.approved_ai_count(lesson_id)
+        resp: dict = {
+            "lesson_id": row["id"],
+            "title": row["topic"],
+            "description": row.get("description") or "",
+            "finished": finished,
+            "folds_available": {
+                "script": flags["script"] and bool(row.get("script_json")),
+                "content": flags["content"] and bool(row.get("content_json")),
+                "sandbox": flags["sandbox"] and bool(row.get("sandbox_json")),
+                "inquiry": flags["inquiry"] and analyses_count > 0,
+            },
+            "folds": {
+                **({"script": _project_script(row.get("script_json") or {})}
+                   if flags["script"] else {}),
+            },
+        }
+        if x_user_key:
+            resp["session_nonce"] = sign_nonce(row["id"], x_user_key)
+        if finished:
+            if flags["script"]:
+                resp["folds"]["reveal"] = _project_reveal(row.get("script_json") or {})
+            if flags["content"]:
+                resp["folds"]["content"] = row.get("content_json") or {}
+            if flags["sandbox"]:
+                resp["folds"]["sandbox"] = row.get("sandbox_json") or {}
+            if flags["inquiry"]:
+                inquiry = _project_inquiry(row.get("inquiry_json") or {})
+                inquiry["analyses_count"] = analyses_count
+                resp["folds"]["inquiry"] = inquiry
+        return resp
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
         if not lesson or not lesson.is_published or not any_approved(lesson):
@@ -212,10 +279,24 @@ def _published_or_404(s, lesson_id: str) -> Lesson:
     return lesson
 
 
+def _published_row_or_404(lesson_id: str) -> dict:
+    """REST dict 版上架校验（spec: product-review-gate）"""
+    row = _cb_play().select_lesson(lesson_id)
+    if not row or not row.get("is_published") or not any(_approved_flags(row).values()):
+        raise HTTPException(404, "包不存在或未上架")
+    return row
+
+
 @router.get("/{lesson_id}/inquiry")
 def play_inquiry(lesson_id: str, x_user_key: str = Header(default=""), response: Response = None) -> dict:
     response.headers["Cache-Control"] = "no-store"
     """折四状态 + 立场卡包（完局门禁）。"""
+    if settings.db_driver == "cloudbase":
+        row = _published_row_or_404(lesson_id)
+        if not _user_finished(lesson_id, x_user_key):
+            raise HTTPException(403, "完局第一折后解锁深度探究")
+        return {"lesson_id": row["id"], "status": row.get("inquiry_status") or "draft",
+                "finished": True, "inquiry": _project_inquiry(row.get("inquiry_json") or {})}
     with SessionLocal() as s:
         lesson = _published_or_404(s, lesson_id)
         if not _user_finished(lesson_id, x_user_key):
@@ -231,6 +312,13 @@ def play_inquiry_analyses(lesson_id: str, x_user_key: str = Header(default=""), 
     """已审核通过的深度观点列表（按时间倒序）；未通过/草稿不对客户端下发。"""
     from ..models import InquiryCard
 
+    if settings.db_driver == "cloudbase":
+        _published_row_or_404(lesson_id)
+        if not _user_finished(lesson_id, x_user_key):
+            raise HTTPException(403, "完局第一折后解锁深度探究")
+        cards = _cb_play().approved_analyses(lesson_id)
+        return {"analyses": [{"card_id": c["id"], "angle": c["stance"], "title": c["claim"],
+                              "created_at": c["created_at"]} for c in cards]}
     with SessionLocal() as s:
         _published_or_404(s, lesson_id)
         if not _user_finished(lesson_id, x_user_key):
@@ -253,6 +341,9 @@ def play_analyze_stream(lesson_id: str, angle: str, x_user_key: str = Header(def
     angle = (angle or "").strip()[:40]
     if not angle:
         raise HTTPException(400, "angle 不能为空")
+    if settings.db_driver == "cloudbase":
+        from ..storage_cb import lessons as cb_lessons
+        cb_lessons.assert_pipeline_ready()  # 落库走 inquiry_runner 闸门（B5 迁移后解锁）
     _check_analyze_quota(x_user_key)
     with SessionLocal() as s:
         lesson = _published_or_404(s, lesson_id)
@@ -294,6 +385,19 @@ def play_inquiry_card(card_id: str, x_user_key: str = Header(default=""), respon
     """单条深度分析读取（rail 切换）：白名单投影，不泄露内部字段。"""
     from ..models import InquiryCard
 
+    if settings.db_driver == "cloudbase":
+        card = _cb_play().get_card(card_id)
+        if not card or card.get("origin") != "ai" or card.get("status") != "approved":
+            raise HTTPException(404, "深度观点不存在")
+        row = _published_row_or_404(card["lesson_id"])
+        if not _user_finished(card["lesson_id"], x_user_key):
+            raise HTTPException(403, "完局第一折后解锁深度探究")
+        cited = (card.get("evidence_json") or {}).get("cited_cards", [])
+        return {"card_id": card["id"], "topic": row["topic"], "stance": card["stance"],
+                "claim": card["claim"], "content": (card.get("evidence_json") or {}).get("content", ""),
+                "cited_cards": [{"idx": c.get("idx"), "title": c.get("title"),
+                                 "authority_level": c.get("authority_level")} for c in cited],
+                "created_at": card["created_at"]}
     with SessionLocal() as s:
         card = s.get(InquiryCard, card_id)
         if not card or card.origin != "ai" or card.status != "approved":

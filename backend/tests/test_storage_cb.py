@@ -404,3 +404,82 @@ def test_catalog_dispatches_to_rest(monkeypatch):
     assert pkg["lesson_id"] == "l1" and pkg["title"] == "五四运动"
     assert pkg["folds"]["content"] and pkg["folds"]["inquiry"] and not pkg["folds"]["sandbox"]
     assert pkg["tags"]["infer_density"] == 1.0
+
+
+# ---------- B3：play store（完局判定/权益/进度/深度观点） ----------
+
+def test_user_finished_filters(monkeypatch):
+    seen = {}
+
+    def fake_select(table, *, filters=None, columns="*", order=None, limit=None):
+        seen["tfl"] = (table, filters, limit)
+        return [{"id": "x"}]
+
+    monkeypatch.setattr(cb_client, "select", fake_select)
+    from app.storage_cb import play as cb_play
+    assert cb_play.user_finished("l1", "u1") is True
+    t, f, lim = seen["tfl"]
+    assert t == "play_sessions" and lim == 1
+    assert f == {"lesson_id": "eq.l1", "session_type": "eq.script",
+                 "user_id": "eq.u1", "abandon_node": "eq.", "verified": "eq.true"}
+    assert cb_play.user_finished("l1", "") is False  # 匿名不解锁
+
+
+def test_finished_lessons_in_query(monkeypatch):
+    seen = {}
+
+    def fake_select(table, *, filters=None, columns="*", order=None, limit=None):
+        seen["f"] = filters
+        return [{"lesson_id": "l1"}, {"lesson_id": "l2"}]
+
+    monkeypatch.setattr(cb_client, "select", fake_select)
+    from app.storage_cb import play as cb_play
+    assert cb_play.finished_lessons("u1", []) == {}  # 空集合短路
+    assert cb_play.finished_lessons("u1", ["l1", "l2"]) == {"l1": True, "l2": True}
+    assert '"l1"' in seen["f"]["lesson_id"] and "in.(" in seen["f"]["lesson_id"]
+
+
+def test_play_dispatch_quota(monkeypatch):
+    """analyze 每日配额：cloudbase 分支复用 quota_increment RPC（自增+回读单语句）"""
+    from app.api import play
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    seen = {}
+    monkeypatch.setattr(cb_quota, "quota_increment", lambda key: seen.setdefault("key", key) and 0 or 0)
+    monkeypatch.setattr(cb_quota, "quota_increment",
+                        lambda key: (seen.__setitem__("key", key), 1)[1])
+    play._check_analyze_quota("u1")
+    assert seen["key"].startswith("analyze:u1:2")
+
+
+def test_play_data_dispatch(monkeypatch):
+    """play_data cloudbase 分支：上架校验/完局门禁/白名单投影走 REST"""
+    from app.storage_cb import play as cb_play
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    _row = {"id": "l1", "topic": "t", "description": "d", "is_published": True,
+            "status": "approved", "content_json": {"sections": []},
+            "script_json": {}, "script_status": "approved",
+            "sandbox_status": "", "sandbox_json": None, "inquiry_status": "", "inquiry_json": None}
+    monkeypatch.setattr(cb_play, "select_lesson", lambda lid: _row if lid == "l1" else None)
+    monkeypatch.setattr(cb_play, "user_finished", lambda lid, uk: uk == "u1")
+    monkeypatch.setattr(cb_play, "approved_ai_count", lambda lid: 0)
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    r = c.get("/api/play/l1", headers={"X-User-Key": "u1"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["finished"] is True and body["folds_available"]["content"] is True
+    assert "reveal" in body["folds"] and "content" in body["folds"]
+    r404 = c.get("/api/play/nope", headers={"X-User-Key": "u1"})
+    assert r404.status_code == 404  # select_lesson 返回 None
+
+
+def test_analyze_stream_guard(monkeypatch):
+    """analyze/stream 落库走 inquiry_runner（B5 未迁）→ cloudbase 下 503 明确拒绝"""
+    from fastapi.testclient import TestClient
+    from app.main import app
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    c = TestClient(app)
+    r = c.get("/api/play/l1/inquiry/analyze/stream", params={"angle": "x"},
+              headers={"X-User-Key": "u1"})
+    assert r.status_code == 503
