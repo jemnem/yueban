@@ -16,6 +16,12 @@ def get_setting(key: str) -> str | None:
     return rows[0]["value"] if rows else None
 
 
+def list_keys() -> set[str]:
+    """全部已落库的 key（对齐 SQLA 侧 s.query(AppSetting.key)，供配置页 db_override 标记）。"""
+    rows = client.select(TABLE, columns="key")
+    return {r["key"] for r in rows}
+
+
 def set_setting(key: str, value: str | None) -> None:
     """value=None 删行（回落 .env 默认），否则写入/更新。"""
     if value is None:

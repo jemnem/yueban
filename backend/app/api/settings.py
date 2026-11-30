@@ -28,8 +28,14 @@ class SettingBody(BaseModel):
 def list_settings():
     """按组返回 {key: {value, is_secret, env_override, db_override, masked, has_value}}；密钥永不回明文。
     env_override=True = .env 里该项非空，**环境变量优先于 DB 值**（运维覆盖通道，配置页填写暂不生效）。"""
-    with SessionLocal() as s:
-        overrides = {r.key for r in s.query(AppSetting.key)}
+    # db_override 标记：cloudbase 轨走 REST，sqlalchemy 轨走本地 PG（漏分发起 500）
+    if settings.db_driver == "cloudbase":
+        from ..storage_cb import settings_store as _ss
+
+        overrides = _ss.list_keys()
+    else:
+        with SessionLocal() as s:
+            overrides = {r.key for r in s.query(AppSetting.key)}
     groups: dict[str, dict] = {}
     for group, keys in _GROUPS.items():
         items: dict[str, dict] = {}
