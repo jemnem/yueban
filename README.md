@@ -1,4 +1,4 @@
-# 知乎学伴（zhihu-xueban）
+# 学伴（ueban）
 
 面向历史教学的 AI 课件生成与学习平台：教师端一键生成「剧本杀 + 课前导读 + 沙盘演练 + 深度探究」四折课件，学生在门户侧游玩与复盘。
 
@@ -113,8 +113,3 @@ cd backend && .venv/bin/python -m pytest -q
 - 管理端登录 token 存于 `localStorage`，作为内部工具使用；公开部署建议改 httpOnly Cookie。
 - 生成的课件必须经管理端审核通过后才会在门户可见。
 
-## 相关文档
-
-- [玩家门户说明](portal/README.md)
-- [产品决策与设计](docs/)
-- [OpenSpec 规格](openspec/)
