@@ -930,3 +930,48 @@ def test_zhihu_quota_dispatch(monkeypatch):
                         lambda key, n: seen.update({"key": key, "n": n}) or 31)
     zhihu_client._consume(3)
     assert seen == {"key": "zhihu_search", "n": 3}
+
+
+# ---------- usage store（llm_client._record 的 cloudbase 轨；回归：305 fact_extract 必败） ----------
+
+def test_usage_record_payload(monkeypatch):
+    from app.storage_cb import usage as cb_usage
+
+    seen = {}
+
+    def fake_insert(table, rows):
+        seen["insert"] = (table, rows)
+        return rows
+
+    monkeypatch.setattr(cb_client, "insert", fake_insert)
+    cb_usage.record("fact_extract", "lesson-1", {"prompt_tokens": 12, "completion_tokens": 34})
+    table, rows = seen["insert"]
+    assert table == "llm_usage"
+    assert rows[0]["lesson_id"] == "lesson-1"
+    assert rows[0]["agent"] == "fact_extract"
+    assert rows[0]["prompt_tokens"] == 12
+    assert rows[0]["completion_tokens"] == 34
+    assert "created_at" in rows[0]
+
+
+def test_usage_record_empty_lesson_and_usage(monkeypatch):
+    from app.storage_cb import usage as cb_usage
+
+    seen = {}
+    monkeypatch.setattr(cb_client, "insert", lambda t, r: seen.setdefault("rows", r))
+    cb_usage.record("chat", "", {})
+    row = seen["rows"][0]
+    assert row["lesson_id"] == ""
+    assert row["prompt_tokens"] == 0 and row["completion_tokens"] == 0
+
+
+def test_llm_record_dispatch_cloudbase(monkeypatch):
+    """cloudbase 轨下 _record 必须走 REST，不得触 SQLAlchemy（回归防护）"""
+    from app.tools import llm_client
+
+    called = {}
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    monkeypatch.setattr("app.storage_cb.usage.record",
+                        lambda agent, lid, u: called.update(agent=agent, lid=lid, u=u))
+    llm_client._record("fact_extract", "lesson-1", {"prompt_tokens": 1})
+    assert called == {"agent": "fact_extract", "lid": "lesson-1", "u": {"prompt_tokens": 1}}

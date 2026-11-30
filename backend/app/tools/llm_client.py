@@ -6,11 +6,18 @@ from datetime import datetime, timezone
 
 import httpx
 
+from ..config import settings
 from ..config_store import get_config
 from ..db import SessionLocal
 from ..models import LlmUsage
 
 def _record(agent: str, lesson_id: str, usage: dict) -> None:
+    """LLM 用量落库（按 db_driver 分发；cloudbase 轨走 REST，漏分发会导致每次 LLM 调用必败）"""
+    if settings.db_driver == "cloudbase":
+        from ..storage_cb import usage as cb_usage
+
+        cb_usage.record(agent, lesson_id, usage)
+        return
     with SessionLocal() as s:
         s.add(
             LlmUsage(
