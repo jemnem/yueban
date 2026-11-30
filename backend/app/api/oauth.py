@@ -115,14 +115,21 @@ def oauth_callback(code: str = "", authorization_code: str = "", state: str = ""
     token = secrets.token_hex(32)
     from datetime import timedelta
 
-    with SessionLocal() as s:
-        # 绑定幂等（postgres-storage 规格）：PG 唯一约束兜底并发双绑定，冲突跳过
-        s.execute(pg_insert(UserIdentity)
-                  .values(id=uid(), anon_uuid=anon_uuid, zhihu_user_id=zhihu_user_id, bound_at=now)
-                  .on_conflict_do_nothing(index_elements=["anon_uuid", "zhihu_user_id"]))
-        s.add(AdminSession(token=token, kind="portal", created_at=now,
-                           expires_at=now + timedelta(days=7)))
-        s.commit()
+    if settings.db_driver == "cloudbase":
+        from ..storage_cb import sessions as cb_sessions
+        # 绑定幂等（RPC ON CONFLICT DO NOTHING，唯一约束兜底并发双绑定）+ 签发门户会话
+        cb_sessions.bind_identity(anon_uuid=anon_uuid, zhihu_user_id=zhihu_user_id, bound_at=now)
+        cb_sessions.create_session(token=token, kind="portal", created_at=now,
+                                   expires_at=now + timedelta(days=7))
+    else:
+        with SessionLocal() as s:
+            # 绑定幂等（postgres-storage 规格）：PG 唯一约束兜底并发双绑定，冲突跳过
+            s.execute(pg_insert(UserIdentity)
+                      .values(id=uid(), anon_uuid=anon_uuid, zhihu_user_id=zhihu_user_id, bound_at=now)
+                      .on_conflict_do_nothing(index_elements=["anon_uuid", "zhihu_user_id"]))
+            s.add(AdminSession(token=token, kind="portal", created_at=now,
+                               expires_at=now + timedelta(days=7)))
+            s.commit()
     # 302 回门户"我的"页：token 放 fragment（不进服务端日志/Referer）
     redirect_uri = get_config("zhihu_oauth_redirect_uri")
     from urllib.parse import urlsplit
@@ -134,9 +141,13 @@ def oauth_callback(code: str = "", authorization_code: str = "", state: str = ""
 
 @router.post("/logout", dependencies=[Depends(require_portal_user)])
 def oauth_logout(c: HTTPAuthorizationCredentials = Depends(bearer)) -> dict:
-    with SessionLocal() as s:
-        row = s.get(AdminSession, c.credentials)
-        if row:
-            s.delete(row)
-            s.commit()
+    if settings.db_driver == "cloudbase":
+        from ..storage_cb import sessions as cb_sessions
+        cb_sessions.delete_session(c.credentials)
+    else:
+        with SessionLocal() as s:
+            row = s.get(AdminSession, c.credentials)
+            if row:
+                s.delete(row)
+                s.commit()
     return {"ok": True}

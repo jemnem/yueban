@@ -58,17 +58,25 @@ def login(body: LoginBody) -> dict:
     now_dt = utcnow()
     expires = now_dt + timedelta(days=SESSION_DAYS)
     token = secrets.token_hex(32)
-    with SessionLocal() as s:
-        s.add(AdminSession(token=token, created_at=now_dt, expires_at=expires))
-        s.commit()
+    if settings.db_driver == "cloudbase":
+        from ..storage_cb import sessions as cb_sessions
+        cb_sessions.create_session(token=token, kind="admin", created_at=now_dt, expires_at=expires)
+    else:
+        with SessionLocal() as s:
+            s.add(AdminSession(token=token, created_at=now_dt, expires_at=expires))
+            s.commit()
     return {"token": token, "expires_at": expires.isoformat()}
 
 
 @router.post("/logout", dependencies=[Depends(require_admin)])
 def logout(c: HTTPAuthorizationCredentials = Depends(bearer)) -> dict:
-    with SessionLocal() as s:
-        row = s.get(AdminSession, c.credentials)
-        if row:
-            s.delete(row)
-            s.commit()
+    if settings.db_driver == "cloudbase":
+        from ..storage_cb import sessions as cb_sessions
+        cb_sessions.delete_session(c.credentials)
+    else:
+        with SessionLocal() as s:
+            row = s.get(AdminSession, c.credentials)
+            if row:
+                s.delete(row)
+                s.commit()
     return {"ok": True}

@@ -50,6 +50,9 @@ def verify_nonce_once(nonce: str, lesson_id: str, user_key: str) -> bool:
         return False
     body = nonce.rsplit(".", 1)[0]
     key = f"nonce:{hashlib.sha256(body.encode()).hexdigest()[:32]}"
+    if settings.db_driver == "cloudbase":
+        from ..storage_cb import quota as cb_quota
+        return cb_quota.claim_nonce(key)  # RPC：单语句占坑，无 check-then-set 竞态
     from sqlalchemy.dialects.postgresql import insert as pg_insert
     from ..db import SessionLocal
     from ..models import QuotaCounter

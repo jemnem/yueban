@@ -118,3 +118,16 @@ def delete(table: str, *, filters: dict[str, str]) -> int:
         data = resp.json()
         return len(data) if isinstance(data, list) else (1 if data else 0)
     return 0
+
+
+def rpc(fn: str, args: dict | None = None):
+    """调用 PG 函数（POST /v1/rdb/rest/rpc/<fn>）。
+
+    多步写/原子操作（占坑防重放、计数自增、幂等绑定等）一律下沉为
+    数据库函数，由单语句保证原子性——REST 无跨语句事务，不得在网关层拼装。
+    返回 JSON 结果：标量（ RETURNS boolean/int/void → null）或行集。
+    """
+    resp = _request("POST", f"rpc/{fn}", json=args or {})
+    if resp.status_code in (200, 201) and resp.content:
+        return resp.json()
+    return None
