@@ -22,12 +22,16 @@ from .api.play import router as play_router
 from .api.oauth import router as oauth_router
 
 app = FastAPI(title="知乎学伴 API", version="0.1.0")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origin_list,  # CORS_ORIGINS（逗号分隔）；默认 dev 的 5173/5174
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# CORS：仅当 CORS_ORIGINS 非空时挂载。云托管走 HTTP 网关时网关自身会加 allow-origin，
+# 再叠加中间件的头会变成重复值（逗号拼接），浏览器直接拒绝（Failed to fetch）——
+# 因此云端 EnvParams 置空 CORS_ORIGINS，交给网关；本地 dev 保留默认 5173/5174。
+if settings.cors_origin_list:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origin_list,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 # auth router 公开注册（login 公开；logout 在 auth.py 内单独挂 require_admin）
 app.include_router(auth_router)
 # 管理端 router 全部挂登录墙；玩家侧端点（share/stats beacon，任务 2 建）保持公开
