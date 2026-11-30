@@ -27,12 +27,22 @@ class CloudbasePgError(RuntimeError):
 
 
 _client: httpx.Client | None = None
+_http_timeout: float = 15.0
+
+
+def set_timeout(seconds: float) -> None:
+    """调整网关 HTTP 超时（批量写入/大数据量场景调大；已有客户端会重建）。"""
+    global _client, _http_timeout
+    _http_timeout = seconds
+    if _client is not None:
+        _client.close()
+        _client = None
 
 
 def _http() -> httpx.Client:
     global _client
     if _client is None:
-        _client = httpx.Client(timeout=15.0)
+        _client = httpx.Client(timeout=_http_timeout)
     return _client
 
 
