@@ -1,0 +1,70 @@
+/* ============================================================
+   知乎学伴 · 纸面排印设计系统
+   风格基座：uupm #66 Editorial Grid + #56 E-Ink/Paper
+   accent 替换为课件主色 #a3241c（属于"编辑部"，不随课题变）
+
+   公共层：全局唯一，任何主题不可覆盖（字体/字号/间距/线条/交互）
+   主题层：仅 5 个槽位，由 themes/*.json 在运行时覆盖
+   ============================================================ */
+@import url('https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;600;700;900&display=swap');
+
+:root {
+  /* —— 公共层（不可被主题覆盖）—— */
+
+  /* 字体栈：内容用宋体系，功能 UI 用苹方系 */
+  --font-content: "Songti SC", "Noto Serif SC", "SimSun", serif;
+  --font-ui: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+
+  /* 字号阶梯（排印比例） */
+  --text-xs: 0.75rem;    /* 12px 图注 / 署名 */
+  --text-sm: 0.875rem;   /* 14px 标签 / 徽标 */
+  --text-base: 1rem;     /* 16px 正文 */
+  --text-lg: 1.25rem;    /* 20px 小标题 */
+  --text-xl: 1.75rem;    /* 28px 屏标题 */
+  --text-2xl: 2.75rem;   /* 44px 大标题 */
+  --text-3xl: 4rem;      /* 64px 封面 */
+
+  /* 间距 / 栅格 */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 16px;
+  --space-4: 24px;
+  --space-5: 40px;
+  --space-6: 64px;
+  --space-7: 96px;
+  --content-max: 1200px;
+
+  /* 线条与交互（手绘 SVG 图形语言 + #56 瞬时切换） */
+  --stroke: 2px;
+  --radius-ui: 4px;          /* UI 控件克制圆角 */
+  --transition-fast: 150ms;  /* hover 反馈 */
+  --transition-flip: 400ms;  /* 卡片翻转 */
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --transition-flip: 0ms;
+    --transition-fast: 0ms;
+  }
+}
+
+/* —— 主题层槽位（默认 = 晚清近代；运行时由 themes/*.json 覆盖）—— */
+:root {
+  --bg: #f4f0e6;
+  --primary: #a3241c;
+  --secondary: #1e3a5f;
+  --ink: #17130f;
+  /* ornament 纹样通过 SVG 母题文件引用，不设颜色 token */
+}
+
+/* —— 样板扩展色阶（preview-four.html，随主题可覆盖）—— */
+:root {
+  --paper2: #faf7ef;
+  --ink2: #463e37;
+  --ink3: #8c8278;
+  --line: #dcd3c1;
+  --line2: #c9bfa9;
+  --gold: #b8860b;
+  --gold-bright: #f0c674;
+  --success: #2f7a4f;
+}

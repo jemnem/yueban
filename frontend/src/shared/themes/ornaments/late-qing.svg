@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="24" viewBox="0 0 240 24" fill="none">
+  <!-- 晚清近代 · 木刻回纹母题（横向可平铺分隔线，2px 线条，无渐变） -->
+  <g stroke="#a3241c" stroke-width="2" fill="none">
+    <path d="M0 12h240" opacity="0.35"/>
+    <g>
+      <path d="M8 6v12M8 6h12M20 6v12"/>
+      <path d="M32 6v12M32 6h12M44 6v12"/>
+      <path d="M56 6v12M56 6h12M68 6v12"/>
+      <path d="M80 6v12M80 6h12M92 6v12"/>
+      <path d="M104 6v12M104 6h12M116 6v12"/>
+      <path d="M128 6v12M128 6h12M140 6v12"/>
+      <path d="M152 6v12M152 6h12M164 6v12"/>
+      <path d="M176 6v12M176 6h12M188 6v12"/>
+      <path d="M200 6v12M200 6h12M212 6v12"/>
+      <path d="M224 6v12M224 6h12M236 6v12"/>
+    </g>
+    <circle cx="26" cy="12" r="2" fill="#a3241c" stroke="none"/>
+    <circle cx="74" cy="12" r="2" fill="#a3241c" stroke="none"/>
+    <circle cx="122" cy="12" r="2" fill="#a3241c" stroke="none"/>
+    <circle cx="170" cy="12" r="2" fill="#a3241c" stroke="none"/>
+    <circle cx="218" cy="12" r="2" fill="#a3241c" stroke="none"/>
+  </g>
+</svg>

@@ -1,0 +1,21 @@
+{
+  "id": "republic",
+  "name": "民国报刊",
+  "era": "1912-1949 · 民国",
+  "notes": "新闻纸底 + 墨黑主色/朱红强调，铅字报头感",
+  "tokens": {
+    "bg": "#f1efe8",
+    "primary": "#1f2328",
+    "secondary": "#a02c1d",
+    "ink": "#121417",
+    "ornament": "ornaments/late-qing.svg",
+    "gold": "#8a5a16",
+    "line": "#c2beb2",
+    "line2": "#a8a396",
+    "paper2": "#f9f8f4",
+    "ink2": "#3a3d42",
+    "ink3": "#84817a",
+    "fontContent": "\"Noto Serif SC\", \"Songti SC\", serif",
+    "fontUi": "\"PingFang SC\", \"Microsoft YaHei\", sans-serif"
+  }
+}

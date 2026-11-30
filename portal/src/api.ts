@@ -1,0 +1,47 @@
+/** 门户 API（匿名可达；x-user-key = 匿名 uuid，服务端据此判定完局与权益） */
+import { getAnonUuid } from './user'
+
+async function req(path: string, init?: RequestInit) {
+  const r = await fetch(path, {
+    ...init,
+    cache: 'no-store',  // 同 URL 不同匿名身份数据不同（完局进度/折可用性），严禁 HTTP 缓存回放
+    headers: { 'x-user-key': getAnonUuid(), ...(init?.headers || {}) },
+  })
+  if (r.status === 404) throw Object.assign(new Error('包不存在或未上架'), { code: 404 })
+  if (r.status === 503) throw Object.assign(new Error('知乎 OAuth 申请中，暂未开放登录'), { code: 503 })
+  if (!r.ok) throw Object.assign(new Error(`请求失败（${r.status}）`), { code: r.status })
+  return r.json()
+}
+
+export interface PkgCard {
+  lesson_id: string
+  title: string
+  era: string
+  hook: string
+  tags: { subject: string; minutes: number; choices_total: number; infer_density: number }
+  folds: { script: boolean; sandbox: boolean; content: boolean; inquiry: boolean }
+  price: string
+}
+
+export interface PlayData {
+  lesson_id: string
+  title: string
+  description?: string
+  finished: boolean
+  session_nonce?: string
+  folds_available: { content: boolean; sandbox: boolean; inquiry: boolean }
+  folds: {
+    script: any
+    reveal?: any
+    content?: any
+    sandbox?: any
+    inquiry?: any
+  }
+}
+
+export const getCatalog = () => req('/api/catalog') as Promise<{ packages: PkgCard[] }>
+export const getPlay = (id: string) => req(`/api/play/${id}`) as Promise<PlayData>
+export const getPlayProgress = () => req('/api/play/progress') as Promise<{ progress: Record<string, boolean> }>
+// 折四深度探究（完局门禁在服务端）：已生成分析列表与单卡读取（生成在管理后台完成）
+export const getInquiryAnalyses = (id: string) => req(`/api/play/${id}/inquiry/analyses`) as Promise<{ analyses: any[] }>
+export const getInquiryCard = (cardId: string) => req(`/api/play/inquiry/cards/${cardId}`) as Promise<any>

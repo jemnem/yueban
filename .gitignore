@@ -1,0 +1,39 @@
+# ---------- 配置与密钥 ----------
+# 本地环境配置（含秘钥、密码哈希、数据库连接串），只提交 .env.example
+backend/.env
+.env
+.env.local
+
+# ---------- 数据与运行态 ----------
+# 本地 SQLite 归档与运行数据
+backend/data/
+# 服务日志与 pid
+logs/
+*.log
+*.pid
+
+# ---------- Python ----------
+backend/.venv/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ---------- Node / 前端 ----------
+node_modules/
+**/dist/
+*.tsbuildinfo
+
+# ---------- 开发过程产物 ----------
+# 截图、原型、试运行产物，不属于源码
+shots/
+screens/
+.screenshots/
+prototypes/
+.opencode/
+
+# ---------- 系统 ----------
+.DS_Store
+Thumbs.db

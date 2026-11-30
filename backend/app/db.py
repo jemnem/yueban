@@ -1,0 +1,40 @@
+"""数据库引擎与会话（PostgreSQL）。
+
+存储层规格见 openspec/changes/migrate-sqlite-to-postgres：
+- 唯一生产存储 = PostgreSQL（DATABASE_URL，postgresql+psycopg://）
+- schema 演进由 Alembic 管理，init_db 只负责 upgrade head + 一次性数据修复；
+  SQLite 的手写 PRAGMA 缺列迁移已整体移除（列漂移事故的根）
+"""
+from sqlalchemy import create_engine
+from sqlalchemy.orm import DeclarativeBase, sessionmaker
+
+from .config import BASE_DIR, settings
+
+engine = create_engine(
+    settings.database_url,
+    pool_pre_ping=True,
+)
+
+SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+def init_db() -> None:
+    """执行 Alembic 迁移到最新版本；应用启动与测试基座共用。"""
+    from alembic import command
+    from alembic.config import Config
+
+    cfg = Config(str(BASE_DIR / "alembic.ini"))
+    cfg.set_main_option("sqlalchemy.url", settings.database_url)
+    try:
+        command.upgrade(cfg, "head")
+    except Exception as e:  # noqa: BLE001
+        if "connect" in str(e).lower() or "refused" in str(e).lower():
+            raise RuntimeError(
+                "PostgreSQL 不可达。前置条件：docker compose up -d db（见 docker-compose.yml），"
+                "并确认 backend/.env 的 DATABASE_URL 指向正确实例。"
+            ) from e
+        raise

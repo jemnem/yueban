@@ -1,0 +1,21 @@
+{
+  "id": "tang",
+  "name": "盛唐气象",
+  "era": "581-907 · 隋唐",
+  "notes": "暖金绢底 + 绛红/青绿，楷体正文",
+  "tokens": {
+    "bg": "#f6ecd9",
+    "primary": "#8e2321",
+    "secondary": "#2f5d50",
+    "ink": "#201810",
+    "ornament": "ornaments/late-qing.svg",
+    "gold": "#a86b1d",
+    "line": "#dcc48e",
+    "line2": "#c9a96a",
+    "paper2": "#fbf4e2",
+    "ink2": "#4a3b28",
+    "ink3": "#8c7a5c",
+    "fontContent": "\"Kaiti SC\", \"STKaiti\", \"KaiTi\", \"Noto Serif SC\", serif",
+    "fontUi": "\"PingFang SC\", \"Microsoft YaHei\", sans-serif"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "id": "song",
+  "name": "宋韵青瓷",
+  "era": "960-1279 · 两宋",
+  "notes": "青灰底 + 黛青/赭褐，淡雅极简",
+  "tokens": {
+    "bg": "#edf0ea",
+    "primary": "#365e6e",
+    "secondary": "#7d5a3c",
+    "ink": "#22261f",
+    "ornament": "ornaments/late-qing.svg",
+    "gold": "#8f7a33",
+    "line": "#c9d0c2",
+    "line2": "#b4bdae",
+    "paper2": "#f6f8f3",
+    "ink2": "#3d443b",
+    "ink3": "#7e857a",
+    "fontContent": "\"Songti SC\", \"Noto Serif SC\", serif",
+    "fontUi": "\"PingFang SC\", \"Microsoft YaHei\", sans-serif"
+  }
+}

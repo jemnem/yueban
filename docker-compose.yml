@@ -1,0 +1,23 @@
+# 知乎学伴 · 开发/部署基础设施
+# 用法：docker compose up -d db  （首次启动后无需再动）
+name: zhihu-xueban
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: zhihu-xueban-pg
+    environment:
+      POSTGRES_USER: xueban
+      POSTGRES_PASSWORD: xueban_dev_password   # 本机开发实例；生产换托管 RDS 时改走 .env
+      POSTGRES_DB: xueban
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U xueban -d xueban"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:

@@ -1,0 +1,13 @@
+{
+  "id": "late-qing",
+  "name": "晚清近代",
+  "era": "1840-1919 · 晚清至近代革命",
+  "notes": "1 号主题，token 提取自辛亥革命四要素样板课件",
+  "tokens": {
+    "bg": "#f4f0e6",
+    "primary": "#a3241c",
+    "secondary": "#1e3a5f",
+    "ink": "#17130f",
+    "ornament": "ornaments/late-qing.svg"
+  }
+}

@@ -1,0 +1,274 @@
+/* 玩家门户样式（体验基准：prototypes/portal-v1.html）——纸面质感、竖屏纪律、克制的朱印点缀 */
+:root {
+  --bg: #17140f;
+  --paper: #f6efe3;
+  --paper-2: #efe5d2;
+  --ink: #2b241a;
+  --ink-2: #6b5d48;
+  --line: rgba(43, 36, 26, 0.16);
+  --accent: #9a2c2c;
+  --accent-soft: rgba(154, 44, 44, 0.12);
+  --gold: #a67c2e;
+  --radius: 14px;
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  --serif: 'Noto Serif SC', 'Songti SC', serif;
+  --sans: 'Noto Sans SC', 'PingFang SC', sans-serif;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--sans);
+  min-height: 100vh;
+}
+body::before {
+  /* 暗底纹理：营造卷宗氛围 */
+  content: '';
+  position: fixed; inset: 0; pointer-events: none;
+  background: radial-gradient(1200px 600px at 50% -10%, rgba(166, 124, 46, 0.10), transparent 60%);
+}
+#app { min-height: 100vh; display: flex; flex-direction: column; }
+
+/* ---------- 顶栏 ---------- */
+.topbar {
+  position: sticky; top: 0; z-index: 20;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 18px calc(10px);
+  background: linear-gradient(180deg, rgba(23, 20, 15, 0.96), rgba(23, 20, 15, 0.86));
+  backdrop-filter: blur(8px);
+}
+.brand { font-family: var(--serif); font-weight: 900; font-size: 19px; color: var(--paper); letter-spacing: 2px; }
+.brand em { font-style: normal; color: var(--gold); }
+.topbar .me-btn {
+  font-size: 13px; color: var(--paper); opacity: 0.85;
+  background: rgba(246, 239, 227, 0.08); border: 1px solid rgba(246, 239, 227, 0.22);
+  border-radius: 999px; padding: 6px 14px; cursor: pointer;
+}
+/* 移动端：顶栏不放「我的」（底部标签栏已有），仅留品牌行 */
+@media (max-width: 1023px) { .topbar .me-btn { display: none; } }
+
+/* ---------- 页面容器（移动优先，桌面限宽） ---------- */
+.page { flex: 1; width: 100%; max-width: 520px; margin: 0 auto; padding: 6px 16px 96px; }
+.page-wide { max-width: 860px; }
+
+/* ---------- 卡片墙 ---------- */
+.hero { color: var(--paper); padding: 10px 4px 18px; }
+.hero h1 { font-family: var(--serif); font-size: 24px; letter-spacing: 1px; }
+.hero p { margin-top: 8px; font-size: 13px; color: rgba(246, 239, 227, 0.66); line-height: 1.7; }
+.wall { display: grid; grid-template-columns: 1fr; gap: 14px; }
+@media (min-width: 640px) { .wall { grid-template-columns: 1fr 1fr; } }
+.card {
+  background: var(--paper); border-radius: var(--radius); box-shadow: var(--shadow);
+  padding: 18px 18px 16px; cursor: pointer; position: relative; overflow: hidden;
+  border: 1px solid rgba(166, 124, 46, 0.25);
+  transition: transform 0.18s ease;
+}
+.card:active { transform: scale(0.985); }
+.card .seal {
+  position: absolute; top: 12px; right: 12px;
+  font-family: var(--serif); font-size: 11px; color: var(--accent);
+  border: 1.5px solid var(--accent); border-radius: 4px; padding: 2px 6px;
+  transform: rotate(6deg); opacity: 0.85; background: var(--accent-soft);
+}
+.card h3 { font-family: var(--serif); font-size: 19px; line-height: 1.4; }
+.card .era { margin-top: 4px; font-size: 12px; color: var(--ink-2); letter-spacing: 1px; }
+.card .hook { margin-top: 10px; font-size: 13px; line-height: 1.75; color: var(--ink); opacity: 0.82; }
+.card .tags { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 6px; }
+.tag {
+  font-size: 11px; padding: 3px 9px; border-radius: 999px;
+  background: var(--paper-2); color: var(--ink-2); border: 1px solid var(--line);
+}
+.tag.free { color: var(--accent); border-color: rgba(154, 44, 44, 0.4); background: var(--accent-soft); }
+
+/* ---------- 详情四折 ---------- */
+.detail-hero { color: var(--paper); padding: 6px 4px 14px; }
+.detail-hero h1 { font-family: var(--serif); font-size: 24px; }
+.detail-hero .era { margin-top: 6px; font-size: 13px; color: rgba(246, 239, 227, 0.6); }
+.detail-hero .hook { margin-top: 10px; font-size: 14px; line-height: 1.8; color: rgba(246, 239, 227, 0.86); }
+.folds { display: grid; gap: 12px; }
+.fold {
+  background: var(--paper); border-radius: var(--radius); box-shadow: var(--shadow);
+  padding: 16px 16px 14px; display: flex; align-items: center; gap: 14px;
+  border: 1px solid rgba(166, 124, 46, 0.22); width: 100%; text-align: left;
+  font-family: var(--sans); cursor: pointer;
+}
+.fold .no {
+  flex: none; width: 40px; height: 40px; border-radius: 10px;
+  background: var(--paper-2); border: 1px solid var(--line);
+  display: grid; place-items: center; font-family: var(--serif); font-weight: 700; color: var(--gold);
+}
+.fold .t { flex: 1; min-width: 0; }
+.fold .t b { font-size: 15px; font-family: var(--serif); }
+.fold .t span { display: block; margin-top: 3px; font-size: 12px; color: var(--ink-2); line-height: 1.6; }
+.fold .go { flex: none; font-size: 13px; color: var(--accent); }
+.fold.locked { opacity: 0.55; cursor: not-allowed; }
+.fold.locked .go { color: var(--ink-2); }
+
+/* ---------- 揭底面板 ---------- */
+.reveal-panel { background: var(--paper); border-radius: var(--radius); padding: 18px; margin-top: 14px; box-shadow: var(--shadow); }
+.reveal-panel h4 { font-family: var(--serif); font-size: 16px; margin-bottom: 10px; color: var(--accent); }
+.reveal-item { padding: 10px 0; border-top: 1px dashed var(--line); font-size: 13px; line-height: 1.7; }
+.reveal-item b { font-family: var(--serif); }
+.pill { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 999px; margin-right: 6px; }
+.pill.real { background: var(--accent-soft); color: var(--accent); border: 1px solid rgba(154, 44, 44, 0.35); }
+.pill.infer { background: rgba(166, 124, 46, 0.14); color: var(--gold); border: 1px solid rgba(166, 124, 46, 0.35); }
+
+/* ---------- 游玩页（竖屏纪律） ---------- */
+.play-wrap { flex: 1; width: 100%; max-width: 520px; margin: 0 auto; padding: 0 16px 40px; display: flex; flex-direction: column; }
+.meta-row { display: flex; justify-content: space-between; color: rgba(246, 239, 227, 0.6); font-size: 12px; padding: 10px 2px; }
+.meta-row .fate b { color: var(--gold); }
+.paper {
+  background: var(--paper); border-radius: var(--radius); box-shadow: var(--shadow);
+  padding: 22px 20px; position: relative; border: 1px solid rgba(166, 124, 46, 0.22);
+}
+.paper .kicker { font-size: 12px; color: var(--gold); letter-spacing: 2px; font-family: var(--serif); }
+.paper h2 { font-family: var(--serif); font-size: 21px; margin-top: 6px; line-height: 1.45; }
+.paper .scene { margin-top: 14px; font-size: 14px; line-height: 1.9; white-space: pre-wrap; }
+.choices { margin-top: 18px; display: grid; gap: 10px; }
+.choice {
+  width: 100%; text-align: left; font-family: var(--sans); font-size: 14px; line-height: 1.7;
+  background: var(--paper-2); border: 1.5px solid var(--line); border-radius: 12px;
+  padding: 13px 14px; cursor: pointer; transition: transform 0.12s ease, border-color 0.12s;
+}
+.choice:active { transform: scale(0.98); }
+.choice b { display: inline-block; font-family: var(--serif); color: var(--accent); margin-right: 8px; }
+.choice.picked { border-color: var(--accent); background: var(--accent-soft); }
+.choice.dim { opacity: 0.45; }
+.verdict { margin-top: 14px; padding: 12px 14px; border-radius: 10px; background: var(--paper-2); border: 1px dashed rgba(154, 44, 44, 0.4); font-size: 13px; line-height: 1.8; }
+.verdict .cost { color: var(--accent); font-weight: 600; margin-left: 8px; }
+.branch { margin-top: 12px; font-size: 13px; color: var(--ink-2); line-height: 1.8; border-left: 3px solid rgba(166, 124, 46, 0.5); padding-left: 10px; }
+.play-foot { margin-top: auto; padding-top: 18px; display: grid; }
+.primary {
+  font-family: var(--serif); font-size: 16px; letter-spacing: 2px; cursor: pointer;
+  background: var(--accent); color: #f6efe3; border: none; border-radius: 12px; padding: 15px;
+}
+.primary:disabled { opacity: 0.5; }
+.ghost {
+  margin-top: 10px; font-size: 13px; background: transparent; color: rgba(246, 239, 227, 0.65);
+  border: 1px solid rgba(246, 239, 227, 0.25); border-radius: 12px; padding: 11px; cursor: pointer;
+}
+
+/* 时间轴 */
+.tl { display: flex; gap: 6px; padding: 8px 2px 12px; }
+.tl i {
+  flex: 1; height: 4px; border-radius: 2px; background: rgba(246, 239, 227, 0.16);
+  position: relative;
+}
+.tl i.past { background: var(--gold); }
+.tl i.now { background: var(--paper); }
+.tl i::after {
+  content: attr(data-year); position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
+  font-size: 9px; color: rgba(246, 239, 227, 0.5); white-space: nowrap;
+}
+
+/* 角色选择 */
+.roles { display: grid; gap: 10px; margin-top: 16px; }
+.role {
+  width: 100%; text-align: left; background: var(--paper); border: 1px solid rgba(166, 124, 46, 0.25);
+  border-radius: 12px; padding: 14px 16px; cursor: pointer; font-family: var(--sans);
+}
+.role b { font-family: var(--serif); font-size: 16px; }
+.role span { display: block; margin-top: 4px; font-size: 12px; color: var(--ink-2); }
+
+/* ---------- 结局页 ---------- */
+.end-hero { text-align: center; padding: 26px 0 10px; color: var(--paper); }
+.end-hero .cap { font-size: 12px; letter-spacing: 4px; color: rgba(246, 239, 227, 0.55); }
+.end-card {
+  background: var(--paper); border-radius: var(--radius); box-shadow: var(--shadow);
+  padding: 26px 22px; margin-top: 14px; border: 1px solid rgba(166, 124, 46, 0.3); position: relative;
+}
+.end-card::after {
+  content: '终'; position: absolute; top: -14px; right: 18px; width: 40px; height: 40px;
+  background: var(--accent); color: #f6efe3; font-family: var(--serif); font-size: 18px;
+  display: grid; place-items: center; border-radius: 8px; transform: rotate(8deg);
+  box-shadow: 0 4px 12px rgba(154, 44, 44, 0.4);
+}
+.end-card h2 { font-family: var(--serif); font-size: 22px; text-align: center; }
+.end-card .sub { text-align: center; margin-top: 6px; font-size: 13px; color: var(--ink-2); }
+.end-card .body { margin-top: 16px; font-size: 14px; line-height: 2; white-space: pre-wrap; }
+.real-box { margin-top: 18px; padding: 14px; background: var(--paper-2); border-radius: 10px; border-left: 3px solid var(--gold); font-size: 13px; line-height: 1.9; }
+.real-box b { color: var(--gold); font-family: var(--serif); }
+.end-stats { display: flex; gap: 8px; justify-content: center; margin-top: 14px; flex-wrap: wrap; }
+
+/* ---------- 我的 ---------- */
+.me-card { background: var(--paper); border-radius: var(--radius); padding: 20px; box-shadow: var(--shadow); margin-top: 8px; }
+.me-card h3 { font-family: var(--serif); font-size: 17px; }
+.me-card p { margin-top: 8px; font-size: 13px; color: var(--ink-2); line-height: 1.8; }
+.me-uid { font-size: 11px; color: var(--ink-2); word-break: break-all; opacity: 0.7; margin-top: 10px; }
+.me-list { margin-top: 14px; display: grid; gap: 10px; }
+.me-item { display: flex; justify-content: space-between; align-items: center; background: var(--paper); border-radius: 12px; padding: 14px 16px; box-shadow: var(--shadow); font-size: 14px; }
+.me-item .st { font-size: 12px; color: var(--gold); }
+
+/* ---------- 底部导航 ---------- */
+.tabbar {
+  position: fixed; bottom: 0; left: 0; right: 0; z-index: 30;
+  display: flex; justify-content: center; gap: 40px;
+  padding: 10px 0 calc(14px + env(safe-area-inset-bottom));
+  background: linear-gradient(0deg, rgba(23, 20, 15, 0.97), rgba(23, 20, 15, 0.88));
+  backdrop-filter: blur(8px);
+}
+.tabbar a { color: rgba(246, 239, 227, 0.55); font-size: 13px; text-decoration: none; letter-spacing: 1px; padding: 4px 10px; }
+.tabbar a.router-link-active { color: var(--gold); }
+.tabbar-brand { display: none; }
+
+/* ---------- 通用 ---------- */
+.lib-desc { font-size: 12px; color: var(--ink-2, #463e37); min-width: 260px; max-width: 420px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.toast {
+  position: fixed; left: 50%; bottom: 110px; transform: translateX(-50%);
+  background: rgba(43, 36, 26, 0.94); color: var(--paper); font-size: 13px;
+  padding: 10px 18px; border-radius: 999px; z-index: 60; box-shadow: var(--shadow);
+  white-space: nowrap;
+}
+.loading { color: rgba(246, 239, 227, 0.6); text-align: center; padding: 60px 0; font-size: 14px; letter-spacing: 2px; }
+.err { color: rgba(246, 239, 227, 0.75); text-align: center; padding: 40px 24px; font-size: 14px; line-height: 1.8; }
+.err button { margin-top: 14px; }
+.fade-enter-active { transition: opacity 0.25s; }
+.fade-enter-from { opacity: 0; }
+
+/* SandboxBoard / LessonRenderer 容器（浅色主题下挂载共享渲染器） */
+.fold-view { background: var(--paper); border-radius: var(--radius); box-shadow: var(--shadow); padding: 16px; margin-top: 12px; }
+.fold-view :deep(.db-wrap), .fold-view :deep(.lr-root) { --bg: var(--paper); }
+
+/* ---------- 桌面布局（≥1024px）：真正栅格化，不再是"居中手机卷宗" ---------- */
+@media (min-width: 1024px) {
+  /* 顶部导航单条化：隐藏移动 topbar，品牌并入 tabbar */
+  .topbar { display: none; }
+  .tabbar-brand { display: block; font-family: var(--serif); font-weight: 900; color: var(--paper); letter-spacing: 2px; margin-right: 16px; }
+  .tabbar-brand em { font-style: normal; color: var(--gold); }
+  .page, .play-wrap { padding-top: 52px; }  /* 让出固定顶部导航的高度 */
+  /* 页面宽度分档：默认（我的/结局）720 · 详情/沙盘/导读 1120 */
+  .page { max-width: 720px; }
+  .page-wide { max-width: 1120px; }
+  .play-wrap { max-width: 680px; }  /* 游玩页保持竖屏叙事，仅适度加宽 */
+
+  /* 卡片墙 3 列，卡片升级为横幅式 */
+  .wall { grid-template-columns: repeat(3, 1fr); gap: 18px; }
+  .card { padding: 22px 22px 18px; }
+  .card h3 { font-size: 22px; }
+  .card .hook { font-size: 14px; min-height: 66px; }
+  .hero { padding: 16px 4px 26px; }
+  .hero h1 { font-size: 32px; }
+  .hero p { font-size: 14px; max-width: 560px; }
+
+  /* 四折详情：2×2 栅格，锁定态依然可辨识 */
+  .folds { grid-template-columns: 1fr 1fr; }
+  .fold { padding: 18px 20px 16px; }
+  .fold .no { width: 46px; height: 46px; font-size: 17px; }
+  .detail-hero h1 { font-size: 30px; }
+  .detail-hero .hook { max-width: 720px; }
+
+  /* 结局页：结局卡与操作区并列 */
+  .end-layout { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+  .end-actions { position: sticky; top: 90px; display: grid; max-width: none; margin: 0; }
+
+  /* 我的页：卡片双列 */
+  .me-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .me-grid .me-card { margin-top: 0; }
+
+  /* 底部导航在桌面改为顶部胶囊（避免与内容争夺底部空间） */
+  .tabbar { top: 0; bottom: auto; justify-content: flex-start; padding: 8px 24px; gap: 18px; }
+  .tabbar a { font-size: 14px; }
+  .page, .play-wrap { padding-bottom: 40px; }
+}

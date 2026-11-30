@@ -1,0 +1,12 @@
+{
+  "id": "default",
+  "name": "默认（晚清近代）",
+  "notes": "向后兼容：lesson JSON 无 theme 字段或 id 无效时使用，token 与 late-qing 相同",
+  "tokens": {
+    "bg": "#f4f0e6",
+    "primary": "#a3241c",
+    "secondary": "#1e3a5f",
+    "ink": "#17130f",
+    "ornament": "ornaments/late-qing.svg"
+  }
+}

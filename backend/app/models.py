@@ -1,0 +1,242 @@
+"""数据模型（PostgreSQL：timestamptz + JSONB + FK 级联 + CHECK 约束；迁移规格见 openspec postgres-storage）"""
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from .db import Base
+
+
+def uid() -> str:
+    return uuid.uuid4().hex  # 不可枚举
+
+
+def utcnow() -> datetime:
+    """统一 aware UTC（timestamptz 列语义）"""
+    return datetime.now(timezone.utc)
+
+
+class Lesson(Base):
+    __tablename__ = "lessons"
+    __table_args__ = (
+        CheckConstraint("status IN ('draft','generating','pending_review','approved','failed')", name="ck_lessons_status"),  # spec: product-review-gate
+        CheckConstraint("script_status IN ('','draft','generating','pending_review','approved','failed')", name="ck_lessons_script_status"),
+        CheckConstraint("sandbox_status IN ('','draft','generating','pending_review','approved','failed')", name="ck_lessons_sandbox_status"),
+        CheckConstraint("inquiry_status IN ('','draft','generating','pending_review','approved','failed')", name="ck_lessons_inquiry_status"),
+        CheckConstraint("mode IN ('textbook','open')", name="ck_lessons_mode"),
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    topic: Mapped[str] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(20), default="draft")  # draft/generating/ready/failed
+    mode: Mapped[str] = mapped_column(String(20), default="textbook")  # textbook=教材锚点 / open=纯知乎课外拓展
+    # 主题级描述（门户卡片/详情介绍用）：客观史实向，与任何单一产物（剧本杀/沙盘/探究）解耦；
+    # 内容流水线 Stage 10 生成，管理后台可编辑
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    content_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # 沙盘演练（附属产物）：推演数据与史实内容严格分离
+    sandbox_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    sandbox_status: Mapped[str] = mapped_column(String(20), default="")  # 空/generating/ready/failed
+    # 深度探究（附属产物）：立场分组证据卡包
+    inquiry_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    inquiry_status: Mapped[str] = mapped_column(String(20), default="")  # 空/generating/ready/failed
+    # 素材采集报告（design D5）：研读综述/引用验证/覆盖度裁决/补采记录；采集态由 stages 推断，无独立 status
+    acquisition_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # 事实基座：采集时从素材同步抽取的 7 维事实（时间/地点/人物/事件/起因/经过/结果），
+    # 独立存储；工作台只在素材底座卡显示摘要，不出现第二层可见结构
+    facts_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    facts_rev: Mapped[str] = mapped_column(String(24), default="")
+    # 剧本杀（附属产物）：draft/generating/pending_review/ready/failed
+    script_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    script_status: Mapped[str] = mapped_column(String(20), default="")
+    # 产物审核通过时绑定的素材池版本号（pipeline/materials.material_rev）；
+    # 与当前版本不一致 = 产物基于旧素材生成，工作台提示「建议重新生成」
+    content_rev: Mapped[str] = mapped_column(String(24), default="")
+    sandbox_rev: Mapped[str] = mapped_column(String(24), default="")
+    script_rev: Mapped[str] = mapped_column(String(24), default="")
+    inquiry_rev: Mapped[str] = mapped_column(String(24), default="")
+    # 玩家门户上架（与 script_status 正交）：玩家可见 = is_published AND script_status='ready'
+    is_published: Mapped[bool] = mapped_column(Boolean, default=False)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 剧本画布乐观锁专用版本号（与 updated_at 解耦：流水线各 runner 会 bump updated_at，
+    # 不应干扰画布 409 冲突判定；仅画布保存接口递增）
+    script_version: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Source(Base):
+    __tablename__ = "sources"
+    # POC：暂不去重，每次检索结果都是独立行；content_hash 仅记录，供后期去重调整
+    __table_args__ = (CheckConstraint("authority_level BETWEEN 1 AND 4", name="ck_sources_authority"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    lesson_id: Mapped[str] = mapped_column(ForeignKey("lessons.id", ondelete="CASCADE"), index=True)
+    external_id: Mapped[str] = mapped_column(String(128), default="")
+    url: Mapped[str] = mapped_column(Text)
+    author: Mapped[str] = mapped_column(String(128), default="")
+    title: Mapped[str] = mapped_column(String(300), default="")
+    excerpt: Mapped[str] = mapped_column(Text, default="")
+    voteup: Mapped[int] = mapped_column(Integer, default=0)
+    authority_level: Mapped[int] = mapped_column(Integer, default=1)  # 1-4，缺失按 1
+    content_hash: Mapped[str] = mapped_column(String(64), default="")
+    # 老师按需求项手剔（spec 7.1）：仅剔除不删行（区别于 Stage 2 机器审核删行），可随重新核查恢复
+    excluded: Mapped[bool] = mapped_column(Boolean, default=False)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class GenerationTask(Base):
+    __tablename__ = "generation_tasks"
+    __table_args__ = (
+        UniqueConstraint("lesson_id", "stage"),
+        CheckConstraint("status IN ('pending','running','done','failed')", name="ck_generation_tasks_status"),
+        CheckConstraint("stage BETWEEN 0 AND 499", name="ck_generation_tasks_stage"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    lesson_id: Mapped[str] = mapped_column(ForeignKey("lessons.id", ondelete="CASCADE"), index=True)
+    stage: Mapped[int] = mapped_column(Integer)  # 0-10 主流程 / 101-104 沙盘 / 201-202 探究 / 299 采集哨兵 / 300+ 采集 / 400-404 剧本杀
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending/running/done/failed
+    output_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    error: Mapped[str] = mapped_column(Text, default="")
+    retried: Mapped[int] = mapped_column(Integer, default=0)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Artifact(Base):
+    __tablename__ = "artifacts"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    lesson_id: Mapped[str] = mapped_column(ForeignKey("lessons.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(32))  # svg
+    path: Mapped[str] = mapped_column(Text)
+    size: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class LlmUsage(Base):
+    __tablename__ = "llm_usage"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    lesson_id: Mapped[str] = mapped_column(String(32), index=True, default="")
+    agent: Mapped[str] = mapped_column(String(64))
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class QuotaCounter(Base):
+    """额度计数（key 维度单行累加；替代进程内计数器，重启/多 worker 一致）"""
+    __tablename__ = "quota_counters"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    count: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class InquiryCard(Base):
+    """深度探究卡：origin 区分学生论证卡与 AI 观点（AI 观点逐篇独立审核）"""
+    __tablename__ = "inquiry_cards"
+    __table_args__ = (
+        CheckConstraint("origin IN ('student','ai')", name="ck_inquiry_cards_origin"),
+        CheckConstraint("status IN ('pending_review','approved','rejected')", name="ck_inquiry_cards_status"),
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    lesson_id: Mapped[str] = mapped_column(ForeignKey("lessons.id", ondelete="CASCADE"), index=True)
+    student_name: Mapped[str] = mapped_column(String(64))
+    stance: Mapped[str] = mapped_column(String(120))
+    claim: Mapped[str] = mapped_column(Text)
+    evidence_json: Mapped[dict] = mapped_column(JSONB)  # [{source_idx, side, reason}]
+    origin: Mapped[str] = mapped_column(String(10), default="student")  # student=学生论证卡 / ai=AI 观点
+    status: Mapped[str] = mapped_column(String(20), default="approved")  # 观点独立审核
+    feedback_note: Mapped[str] = mapped_column(Text, default="")
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AdminSession(Base):
+    """会话 token（kind 区分会话域：admin=管理端 / portal=玩家门户；互斥校验见 deps.py）"""
+    __tablename__ = "admin_sessions"
+    token: Mapped[str] = mapped_column(String(64), primary_key=True)  # secrets.token_hex(32)
+    kind: Mapped[str] = mapped_column(String(10), default="admin")  # admin/portal
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: utcnow() + timedelta(days=7))
+
+
+class UserIdentity(Base):
+    """匿名 uuid ↔ 知乎 ID 绑定（P1 OAuth）：一个知乎 ID 可绑多个设备 uuid，历史行不回填"""
+    __tablename__ = "user_identities"
+    __table_args__ = (UniqueConstraint("anon_uuid", "zhihu_user_id", name="uq_user_identities_pair"),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    anon_uuid: Mapped[str] = mapped_column(String(32), index=True)
+    zhihu_user_id: Mapped[str] = mapped_column(String(64), index=True)
+    bound_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Entitlement(Base):
+    """权益行（design D6）：数据期上架包隐式免费（不插行），V0.2 支付以插行接入（source=payment 等）"""
+    __tablename__ = "entitlements"
+    __table_args__ = (
+        UniqueConstraint("user_key", "lesson_id", name="uq_entitlements_user_lesson"),
+        CheckConstraint("source IN ('free','payment','membership','redeem')", name="ck_entitlements_source"),
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    user_key: Mapped[str] = mapped_column(String(64), index=True)  # 匿名 uuid 或登录用户派生键
+    lesson_id: Mapped[str] = mapped_column(ForeignKey("lessons.id", ondelete="CASCADE"), index=True)
+    source: Mapped[str] = mapped_column(String(20), default="free")  # free/payment/membership/redeem
+    granted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AppSetting(Base):
+    """配置中心 DB 覆盖值（任务 3）：密钥类 Fernet 加密落库；无行 = 回落 .env 默认"""
+    __tablename__ = "app_settings"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ContentDraft(Base):
+    """产物级审核草稿暂存（spec: product-review-gate D1/D3）：
+    四类产物的重生成/首次生成一律先落草稿（pending_review），人工审核通过才原子切换为
+    lesson 行上的正式 JSON 列——正式内容列只被 approve 写入，永不被驳回或修改。"""
+    __tablename__ = "content_drafts"
+    __table_args__ = (
+        CheckConstraint(
+            "product IN ('content','sandbox','script','inquiry')", name="ck_content_drafts_product"
+        ),
+        CheckConstraint(
+            "status IN ('pending_review','approved','rejected')", name="ck_content_drafts_status"
+        ),
+        Index("ix_content_drafts_lesson_product", "lesson_id", "product"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    lesson_id: Mapped[str] = mapped_column(ForeignKey("lessons.id", ondelete="CASCADE"), index=True)
+    product: Mapped[str] = mapped_column(String(20))  # content/sandbox/script/inquiry
+    draft_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="pending_review")
+    feedback_note: Mapped[str] = mapped_column(Text, default="")  # 驳回意见（下一版重生成的 feedback）
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PlaySession(Base):
+    """游玩会话埋点（任务 2）：POST /api/stats/session 公开上报，dashboard 聚合"""
+    __tablename__ = "play_sessions"
+    __table_args__ = (
+        CheckConstraint("session_type IN ('script','sandbox','inquiry','guide')", name="ck_play_sessions_type"),
+        CheckConstraint("channel IN ('admin','web','micro','aiworks')", name="ck_play_sessions_channel"),
+        # 热查询复合索引：_user_finished 解锁判定 + 用户维度统计（每次门户 play 请求都走）
+        Index("ix_play_sessions_lesson_user", "lesson_id", "user_id", "session_type"),
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
+    lesson_id: Mapped[str] = mapped_column(ForeignKey("lessons.id", ondelete="CASCADE"), index=True)
+    session_type: Mapped[str] = mapped_column(String(20), default="script")  # script/sandbox/inquiry/guide
+    channel: Mapped[str] = mapped_column(String(20), default="admin")  # admin/web/micro/aiworks
+    user_id: Mapped[str] = mapped_column(String(32), default="")  # admin 渠道="admin"；其他=匿名 uuid
+    decision_seq: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    # script: [{act_no, choice_idx, dwell_ms}]；sandbox: [{node_id, opt_idx, dwell_ms}]
+    # 先存不算：L2 上包分布 / L4 面板的原料（V0.2 玩家量起来再开指标）
+    abandon_node: Mapped[str] = mapped_column(String(64), default="")  # 空 = 完局
+    ending_id: Mapped[str] = mapped_column(String(32), default="")
+    share_clicked: Mapped[bool] = mapped_column(Boolean, default=False)
+    dwell_total_ms: Mapped[int] = mapped_column(Integer, default=0)
+    # 完局可信标记（design D4 防伪造）：script 完局行需通过 nonce 签名 + 服务端最短时长 + 决策覆盖校验，
+    # 折二/三/四解锁只认 verified=True 的行（api/nonces.py 校验，落库时定谳）
+    verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "jsx": "preserve",
+    "lib": ["ES2022", "DOM"],
+    "skipLibCheck": true,
+    "noEmit": true,
+    "resolveJsonModule": true,
+    "paths": { "@shared/*": ["../frontend/src/shared/*"] }
+  },
+  "include": ["src/**/*.ts", "src/**/*.vue", "../frontend/src/shared/**/*.vue", "../frontend/src/shared/**/*.ts"]
+}
