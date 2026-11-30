@@ -52,13 +52,24 @@ app.include_router(oauth_router)
 @app.get("/healthz", include_in_schema=False)
 def healthz() -> dict[str, str]:
     """云托管健康检查：确认进程存活且数据库可达（不挂登录墙）。"""
-    with SessionLocal() as s:
-        s.execute(text("SELECT 1"))
+    if settings.db_driver == "cloudbase":
+        from .storage_cb import client
+
+        client.select("app_settings", columns="key", limit=1)  # 网关探活
+    else:
+        with SessionLocal() as s:
+            s.execute(text("SELECT 1"))
     return {"status": "ok"}
 
 
 @app.on_event("startup")
 def startup() -> None:
+    if settings.db_driver == "cloudbase":
+        if not settings.cloudbase_env_id or not settings.cloudbase_api_key:
+            raise RuntimeError(
+                "DB_DRIVER=cloudbase 需配置 CLOUDBASE_ENV_ID / CLOUDBASE_API_KEY"
+            )
+        return
     if not settings.database_url or settings.database_url.startswith("sqlite"):
         raise RuntimeError(
             "DATABASE_URL 未配置或仍指向 SQLite（模型已 JSONB 化，仅支持 PostgreSQL）。"

@@ -10,12 +10,22 @@ from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from .config import BASE_DIR, settings
 
-engine = create_engine(
-    settings.database_url,
-    pool_pre_ping=True,
-)
-
-SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+# cloudbase 轨没有 DATABASE_URL（SHARED PG 仅 HTTP 网关可达），导入期不得建 engine
+# ——否则 uvicorn 加载 app 时即崩。engine/SessionLocal 仅在配置了直连串时创建。
+engine = None
+SessionLocal = None
+if settings.database_url:
+    engine = create_engine(
+        settings.database_url,
+        pool_pre_ping=True,
+    )
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+else:
+    def SessionLocal(*_args, **_kwargs):  # noqa: N802  占位：cloudbase 轨误用直连时给出明确报错
+        raise RuntimeError(
+            "DATABASE_URL 未配置（DB_DRIVER=cloudbase 走 CloudBase 网关，不走直连轨）；"
+            "出现本错误说明有代码在 cloudbase 轨上调用了未迁移的 SQLAlchemy 分支"
+        )
 
 
 class Base(DeclarativeBase):
