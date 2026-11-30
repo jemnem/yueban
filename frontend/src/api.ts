@@ -1,11 +1,15 @@
 // 后端 API 封装（前端唯一与后端通信的出口）
 
+// API base：构建期由 VITE_API_BASE 注入（云上部署=HTTP 网关域名，前端静态托管与
+// API 不同源）；不设置时为空串，全部走同源相对路径（本地 dev / 同域部署不变）
+export const API_BASE: string = import.meta.env.VITE_API_BASE ?? ''
+
 // 统一请求：自动带管理端 Bearer 凭证；401 清凭证回登录页（?next= 原路径）
 // 导出：组件内裸 fetch 会漏带凭证（InquiryBoard/Create 曾因此被登录墙 401 拦截），一律走 req
 export async function req(url: string, init?: RequestInit): Promise<Response> {
   const token = localStorage.getItem('adminToken')
   const headers = token ? { ...init?.headers, Authorization: `Bearer ${token}` } : init?.headers
-  const r = await fetch(url, { ...init, headers })
+  const r = await fetch(API_BASE + url, { ...init, headers })
   if (r.status === 401) {
     localStorage.removeItem('adminToken')
     location.href = `/login?next=${encodeURIComponent(location.pathname + location.search)}`
@@ -31,7 +35,7 @@ const H = { 'Content-Type': 'application/json' }
 
 // 登录：不走 req()——登录失败 401 不应触发「清凭证踢回登录页」逻辑（登录页本身就是终点）
 export async function login(username: string, password: string) {
-  const r = await fetch('/api/auth/login', { method: 'POST', headers: H, body: JSON.stringify({ username, password }) })
+  const r = await fetch(`${API_BASE}/api/auth/login`, { method: 'POST', headers: H, body: JSON.stringify({ username, password }) })
   if (!r.ok) throw new Error('用户名或密码错误')
   return r.json() // { token, expires_at }
 }
@@ -39,7 +43,7 @@ export async function login(username: string, password: string) {
 // 登出：撤销服务端会话（失败静默，本地凭证总会清）
 export async function logout() {
   const token = localStorage.getItem('adminToken')
-  if (token) await fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${token}` } })
+  if (token) await fetch(`${API_BASE}/api/auth/logout`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } })
 }
 
 export async function createLesson(topic: string) {

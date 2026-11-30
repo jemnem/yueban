@@ -1,6 +1,9 @@
 // 游玩埋点 beacon（任务 2）：sendBeacon 上报，失败静默（不影响游玩）
 // V0.1 只算：弃坑节点分布 / 分享率 / 完局率；其余指标后置（schema 先存数）
 
+// API base：与 api.ts 同款构建期注入（云上部署时静态站点与 API 不同源）
+const API_BASE: string = import.meta.env.VITE_API_BASE ?? ''
+
 // 会话内状态：一次游玩 = 一次 start → end/abandon 上报
 let cur = {
   lessonId: '',
@@ -32,7 +35,7 @@ function getUserId(): string {
 
 function send(payload: Record<string, unknown>) {
   try {
-    navigator.sendBeacon('/api/stats/session', new Blob([JSON.stringify(payload)], { type: 'application/json' }))
+    navigator.sendBeacon(`${API_BASE}/api/stats/session`, new Blob([JSON.stringify(payload)], { type: 'application/json' }))
   } catch { /* 埋点失败静默，绝不影响游玩 */ }
 }
 
@@ -72,7 +75,7 @@ export function abandonSession(node: string | number) {
 // 一次性访问上报（导读/探究等无完局/弃坑概念的模块）：挂载时上报一次，只计访问数（V1 埋点最小集）
 export function trackVisit(lessonId: string, type: 'inquiry' | 'guide' = 'inquiry') {
   try {
-    navigator.sendBeacon('/api/stats/session', new Blob([JSON.stringify({
+    navigator.sendBeacon(`${API_BASE}/api/stats/session`, new Blob([JSON.stringify({
       lesson_id: lessonId, session_type: type, channel: getChannel(), user_id: getUserId(),
       decision_seq: [], abandon_node: '', ending_id: '', share_clicked: false, dwell_total_ms: 0,
     })], { type: 'application/json' }))
