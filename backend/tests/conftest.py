@@ -14,6 +14,9 @@ _TEST_DB = os.environ.get(
     "postgresql+psycopg://xueban:xueban_dev_password@localhost:5432/xueban_test",
 )
 os.environ["DATABASE_URL"] = _TEST_DB
+# 测试固定走 SQLAlchemy 轨（本地 PG 测试库）；CloudBase 驱动行为由 test_storage_cb.py
+# 显式 monkeypatch settings.db_driver 验证——.env 切 DB_DRIVER=cloudbase 不影响本套件
+os.environ["DB_DRIVER"] = "sqlalchemy"
 # 测试用管理端账号（config 在 import 时读取，必须先于 app 模块 import 设置）
 import hashlib  # noqa: E402
 
