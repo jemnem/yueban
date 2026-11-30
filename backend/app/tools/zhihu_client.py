@@ -27,13 +27,25 @@ _QUOTA_KEY = "zhihu_search"
 
 
 def quota_left() -> int:
+    from ..config import settings
+    if settings.db_driver == "cloudbase":
+        from ..storage_cb import client as cb_client
+        rows = cb_client.select("quota_counters", filters={"key": f"eq.{_QUOTA_KEY}"},
+                                columns="count", limit=1)
+        used = rows[0]["count"] if rows else 0
+        return max(0, get_config("zhihu_quota") - (used or 0))
     with SessionLocal() as s:
         used = s.get(QuotaCounter, _QUOTA_KEY)
         return max(0, get_config("zhihu_quota") - (used.count if used else 0))
 
 
 def _consume(n: int = 1) -> None:
-    """原子递增额度计数（SQLite upsert，多 worker 安全）"""
+    """原子递增额度计数（cloudbase: quota_increment RPC；SQLA: upsert，多 worker 安全）"""
+    from ..config import settings
+    if settings.db_driver == "cloudbase":
+        from ..storage_cb.quota import quota_increment
+        quota_increment(_QUOTA_KEY, n)
+        return
     with SessionLocal() as s:
         s.execute(
             pg_insert(QuotaCounter)

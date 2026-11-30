@@ -297,6 +297,119 @@ def main() -> int:
     assert rows == []  # 版本已递增 → 空返回 = 冲突
     print("[30] 画布乐观锁 OK（409 前置 + 校验 400 + 条件更新机制）")
 
+    # ---------- P2-B5a：stats 上报/看板 + inquiry 管理端 + zhihu 配额 ----------
+    from app.storage_cb import stats as cb_stats
+
+    # 上报：完局（nonce 一次性消费 + ≥3 幕 + ≥10s + 服务端时钟窗 ≥30s）→ verified 行
+    # 时钟窗是防「秒过完局」的设计行为：试点用带旧 ts 的合法签名绕开等待（D4 语义不变）
+    import time as _time
+    from app.api.nonces import sign_nonce
+    nonce = sign_nonce(lid, "pilot-user", ts=int(_time.time()) - 31)
+    payload = {"lesson_id": lid, "session_type": "script", "channel": "web",
+               "user_id": "pilot-user", "ending_id": "e1",
+               "decision_seq": [{"act_no": 1, "choice_idx": 0, "dwell_ms": 3000},
+                                {"act_no": 2, "choice_idx": 1, "dwell_ms": 3000},
+                                {"act_no": 3, "choice_idx": 0, "dwell_ms": 4000}],
+               "dwell_total_ms": 12000}
+    r = tc.post("/api/stats/session", json={**payload, "nonce": nonce})
+    assert r.status_code == 200
+    rows = cb_client.select("play_sessions", filters={"lesson_id": f"eq.{lid}",
+                                                       "dwell_total_ms": "eq.12000"})
+    assert len(rows) == 1 and rows[0]["verified"] is True
+    # 重放同 nonce → verified=False（一次性消费）
+    cb_client.insert("quota_counters", [{"key": "nonce:x", "count": 1}])  # 占位防误删报错
+    cb_client.delete("quota_counters", filters={"key": "eq.nonce:x"})
+    r = tc.post("/api/stats/session", json={**payload, "nonce": nonce, "dwell_total_ms": 11000})
+    rows = cb_client.select("play_sessions", filters={"lesson_id": f"eq.{lid}",
+                                                      "dwell_total_ms": "eq.11000"})
+    assert len(rows) == 1 and rows[0]["verified"] is False  # 第二局 nonce 已消费 → 不可信
+    # share_event：归到最近一局 verified 行
+    r = tc.post("/api/stats/session", json={"lesson_id": lid, "session_type": "script",
+                                            "channel": "web", "user_id": "pilot-user",
+                                            "share_event": True})
+    verified_row = cb_client.select("play_sessions",
+                                    filters={"lesson_id": f"eq.{lid}", "verified": "eq.true",
+                                             "dwell_total_ms": "eq.12000"}, limit=1)[0]
+    row = cb_client.select("play_sessions", filters={"id": f"eq.{verified_row['id']}"})[0]
+    assert row["share_clicked"] is True
+    print("[31] stats 上报 OK（完局 verified + nonce 一次性 + share_event 归属）")
+
+    r = tc.get("/api/stats/dashboard", params={"days": 30}, headers=H)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["opening"] == 3 and body["finished"] == 3  # 率值按 abandon_node 计（弃坑与否），排除导读/探究
+    assert body["by_lesson"] and body["by_lesson"][0]["topic"] == "游玩试点"
+    assert any(n["abandoned"] == 0 for n in body["abandon_by_node"]) or body["abandon_by_node"] == []
+    print("[32] dashboard 聚合 OK（REST 拉行 + 纯函数聚合）")
+
+    # inquiry 管理端：观点审核流（同视角下线 + promote）
+    cb_client.update("lessons", filters={"id": f"eq.{lid}"},
+                     payload={"inquiry_status": "pending_review"})
+    ai_cards = cb_client.select("inquiry_cards", filters={"lesson_id": f"eq.{lid}",
+                                                          "origin": "eq.ai"})
+    old_id = ai_cards[0]["id"]
+    new_id = _uuid.uuid4().hex
+    cb_client.insert("inquiry_cards", [{
+        "id": new_id, "lesson_id": lid, "student_name": "p", "stance": ai_cards[0]["stance"],
+        "claim": "新观点", "evidence_json": {"content": "新正文", "cited_cards": []},
+        "origin": "ai", "status": "pending_review"}])
+    r = tc.post(f"/api/lessons/{lid}/inquiry/analyses/{new_id}/approve", headers=H)
+    assert r.status_code == 200 and r.json()["superseded"] == 1
+    old = cb_client.select("inquiry_cards", filters={"id": f"eq.{old_id}"})[0]
+    assert old["status"] == "rejected" and "替换" in (old["feedback_note"] or "")
+    row = cb_client.select("lessons", filters={"id": f"eq.{lid}"})[0]
+    assert row["inquiry_status"] == "approved" and row["inquiry_rev"].startswith("v")
+    # 驳回 + 删除 + 读取
+    r = tc.post(f"/api/lessons/{lid}/inquiry/analyses/{new_id}/reject",
+                json={"note": "证据不足"}, headers=H)
+    assert r.status_code == 200
+    r = tc.get(f"/api/lessons/{lid}/inquiry/analyses", headers=H)
+    st = {a["card_id"]: a["status"] for a in r.json()["analyses"]}
+    assert st[new_id] == "rejected"
+    r = tc.delete(f"/api/lessons/{lid}/inquiry/analyses/{new_id}", headers=H)
+    assert r.status_code == 200
+    r = tc.get(f"/api/inquiry/cards/{old_id}", headers=H)  # inquiry_router 挂 require_admin
+    assert r.status_code == 200 and r.json()["content"] == "正文"
+    print("[33] inquiry 管理端 OK（approve 同视角下线 + promote 盖章 + reject/delete/读取）")
+
+    # 论证卡提交：补 inquiry_json（深度探究就绪态）+ 2 条素材（红线：≥2 条证据含反对）
+    cb_client.update("lessons", filters={"id": f"eq.{lid}"},
+                     payload={"inquiry_json": {"stances": [], "cards": []}})
+    # LLM 连通性不属于本批次验证范围（agents 层与驱动无关）：patch 掉学生文本适宜性审核
+    from app.agents import roles as _roles
+    _orig_suit = _roles.suitability_check
+    _roles.suitability_check = lambda *a, **k: None
+    ids = [cb_client.insert("sources", [{
+        "lesson_id": lid, "title": f"素材{i}", "author": "a", "excerpt": "正文" * 10,
+        "url": "https://x", "voteup": 10, "authority_level": 2}])[0]["id"] for i in range(2)]
+    r = tc.post(f"/api/lessons/{lid}/inquiry/cards", headers=H, json={
+        "student_name": "学生", "stance": "立场", "claim": "主张",
+        "evidences": [{"source_idx": 0, "side": "support", "reason": "佐证"},
+                      {"source_idx": 1, "side": "against", "reason": "反证回应"}]})
+    assert r.status_code == 201, r.text
+    cid2 = r.json()["card_id"]
+    card = cb_client.select("inquiry_cards", filters={"id": f"eq.{cid2}"})[0]
+    assert card["origin"] == "student" and len(card["evidence_json"]["evidences"]) == 2
+    r = tc.get(f"/api/inquiry/cards/{cid2}", headers=H)
+    ev = r.json()["evidences"]
+    assert ev[0]["title"] == "素材0" and ev[1]["side"] == "against"
+    # 红线：无反对证据 → 400
+    r = tc.post(f"/api/lessons/{lid}/inquiry/cards", headers=H, json={
+        "student_name": "s", "stance": "x", "claim": "y",
+        "evidences": [{"source_idx": 0, "side": "support", "reason": "r"},
+                      {"source_idx": 1, "side": "support", "reason": "r"}]})
+    assert r.status_code == 400
+    print("[34] 论证卡提交 OK（红线校验 + 素材标题注入）")
+
+    _roles.suitability_check = _orig_suit  # 恢复
+    # zhihu 配额（quota_increment RPC 复用）
+    from app.tools import zhihu_client
+    left0 = zhihu_client.quota_left()
+    zhihu_client._consume(2)
+    assert zhihu_client.quota_left() == left0 - 2
+    cb_client.delete("quota_counters", filters={"key": "eq.zhihu_search"})
+    print("[35] zhihu 配额 OK（quota_left 读 + _consume RPC）")
+
     # 清理：lessons 删行（FK CASCADE 清 play_sessions/inquiry_cards）+ analyze 配额键
     delete_lesson(lid)
     cb_client.delete("quota_counters", filters={"key": "like.analyze:pilot-user:*"})

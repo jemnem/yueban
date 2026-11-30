@@ -4,11 +4,19 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import func, select, update
 
+from ..config import settings
 from ..db import SessionLocal
-from ..models import GenerationTask, InquiryCard, Lesson, Source
+from ..models import GenerationTask, InquiryCard, Lesson, Source, uid
 from .lessons import now
 
 router = APIRouter(prefix="/api/lessons", tags=["inquiry"])
+
+
+def _cb_inquiry():
+    if settings.db_driver == "cloudbase":
+        from ..storage_cb import inquiry as cb_inq
+        return cb_inq
+    return None
 
 
 def _package(s, lesson: Lesson) -> dict | None:
@@ -24,6 +32,8 @@ def _package(s, lesson: Lesson) -> dict | None:
 
 @router.post("/{lesson_id}/inquiry", status_code=202)
 def generate_inquiry(lesson_id: str, background_tasks: BackgroundTasks):
+    if _cb_inquiry() is not None:
+        raise HTTPException(503, "深度探究生成依赖流水线，CloudBase 驱动尚未迁移（B5b）")
     from ..pipeline.runner import reset_stages
     from ..pipeline.inquiry_runner import run_inquiry_pipeline
 
@@ -62,6 +72,20 @@ def generate_inquiry(lesson_id: str, background_tasks: BackgroundTasks):
 
 @router.get("/{lesson_id}/inquiry")
 def get_inquiry(lesson_id: str):
+    cb = _cb_inquiry()
+    if cb is not None:
+        from ..storage_cb.lessons import get as _get
+        lesson = _get(lesson_id)
+        if lesson is None:
+            raise HTTPException(404, "lesson 不存在")
+        tasks = cb.tasks_200(lesson_id)
+        return {
+            "lesson_id": lesson_id,
+            "status": lesson.get("inquiry_status") or "draft",
+            "inquiry": cb.package(lesson_id),
+            "stages": [{"stage": t.get("stage"), "status": t.get("status"),
+                        "error": t.get("error") or ""} for t in tasks],
+        }
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
         if not lesson:
@@ -85,12 +109,28 @@ def submit_inquiry_card(lesson_id: str, body: dict):
     from ..agents import roles
     from ..models import InquiryCard
 
-    with SessionLocal() as s:
-        lesson = s.get(Lesson, lesson_id)
-        if not lesson or lesson.inquiry_status != "approved" or not lesson.inquiry_json:
+    cb = _cb_inquiry()
+    if cb is not None:
+        from ..storage_cb.lessons import get as _get, list_sources
+        lesson = _get(lesson_id)
+        if not lesson or lesson.get("inquiry_status") != "approved" or not lesson.get("inquiry_json"):
             raise HTTPException(400, "深度探究未就绪")
-        sources = s.scalars(select(Source).where(Source.lesson_id == lesson_id, Source.excluded.is_(False)).order_by(Source.id)).all()
-        src_by_idx = {i: {"title": r.title, "authority_level": r.authority_level} for i, r in enumerate(sources)}
+        src_rows = list_sources(lesson_id, excluded=False)
+        src_by_idx = {i: {"title": r.get("title") or "", "authority_level": r.get("authority_level") or 1}
+                      for i, r in enumerate(src_rows)}
+        src_list = [{"title": r.get("title") or "", "excerpt": r.get("excerpt") or "",
+                     "author": r.get("author") or "", "url": r.get("url") or "",
+                     "voteup": r.get("voteup") or 0, "authority_level": r.get("authority_level") or 1}
+                    for r in src_rows]
+    else:
+        with SessionLocal() as s:
+            lesson = s.get(Lesson, lesson_id)
+            if not lesson or lesson.inquiry_status != "approved" or not lesson.inquiry_json:
+                raise HTTPException(400, "深度探究未就绪")
+            sources = s.scalars(select(Source).where(Source.lesson_id == lesson_id, Source.excluded.is_(False)).order_by(Source.id)).all()
+            src_by_idx = {i: {"title": r.title, "authority_level": r.authority_level} for i, r in enumerate(sources)}
+            src_list = [{"title": r.title, "excerpt": r.excerpt, "author": r.author, "url": r.url,
+                         "voteup": r.voteup, "authority_level": r.authority_level} for r in sources]
 
     body = body or {}
     student_name = str(body.get("student_name") or "").strip()[:32]
@@ -121,10 +161,17 @@ def submit_inquiry_card(lesson_id: str, body: dict):
 
     # 匹配提示（非阻塞）
     try:
-        hints = roles.argument_check(claim, clean_ev, sources)
+        hints = roles.argument_check(claim, clean_ev, src_list)
     except Exception:  # noqa: BLE001
         hints = []
 
+    if cb is not None:
+        card = cb.insert_card({
+            "id": uid(), "lesson_id": lesson_id, "student_name": student_name,
+            "stance": stance, "claim": claim,
+            "evidence_json": {"evidences": clean_ev, "hints": hints},
+            "origin": "student", "status": "approved", "created_at": now().isoformat()})
+        return {"card_id": card["id"]}
     with SessionLocal() as s:
         card = InquiryCard(lesson_id=lesson_id, student_name=student_name, stance=stance,
                            claim=claim, evidence_json={"evidences": clean_ev, "hints": hints},
@@ -142,6 +189,29 @@ def get_inquiry_card(card_id: str):
     """单条深度分析读取（rail 切换）：含素材标题与权威等级"""
     from ..models import InquiryCard
 
+    cb = _cb_inquiry()
+    if cb is not None:
+        card = cb.get_card(card_id)
+        if not card:
+            raise HTTPException(404, "论证卡不存在")
+        sources = cb.sources_for_card(card["lesson_id"])
+        from ..storage_cb.lessons import get as _get_lesson
+        lesson = _get_lesson(card["lesson_id"])
+        ev = []
+        for e in (card.get("evidence_json") or {}).get("evidences", []):
+            src = sources[e["source_idx"]] if 0 <= e["source_idx"] < len(sources) else None
+            ev.append({**e, "title": (src.get("title") if src else "素材缺失"),
+                       "excerpt": ((src.get("excerpt") or "") if src else "")[:500],
+                       "url": (src.get("url") or "") if src else "",
+                       "authority_level": (src.get("authority_level") or 0) if src else 0})
+        return {"card_id": card["id"], "topic": (lesson.get("topic") if lesson else ""),
+                "student_name": card["student_name"], "stance": card["stance"],
+                "claim": card["claim"],
+                "content": (card.get("evidence_json") or {}).get("content", ""),
+                "evidences": ev, "hints": (card.get("evidence_json") or {}).get("hints", []),
+                "created_at": card.get("created_at"), "origin": card["origin"],
+                "status": card["status"], "feedback_note": card.get("feedback_note"),
+                "decided_at": card.get("decided_at")}
     with SessionLocal() as s:
         card = s.get(InquiryCard, card_id)
         if not card:
@@ -176,6 +246,9 @@ def analyze_inquiry_stream(lesson_id: str, angle: str, card_id: str = "", feedba
     angle = angle.strip()[:40]
     if not angle:
         raise HTTPException(400, "angle 不能为空")
+    if _cb_inquiry() is not None:
+        # 落库走 save_deep_analysis（inquiry_runner，B5b 迁移）
+        raise HTTPException(503, "深度观点生成依赖流水线落库，CloudBase 驱动尚未迁移（B5b）")
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
         if not lesson:
@@ -215,6 +288,13 @@ def analyze_inquiry_stream(lesson_id: str, angle: str, card_id: str = "", feedba
 @router.get("/{lesson_id}/inquiry/analyses")
 def list_inquiry_analyses(lesson_id: str):
     """该课件下全部 AI 观点（含逐篇审核状态，按时间倒序）；学生论证卡不在其中。"""
+    cb = _cb_inquiry()
+    if cb is not None:
+        cards = cb.list_ai_cards(lesson_id)
+        return {"analyses": [{"card_id": c["id"], "angle": c["stance"], "title": c["claim"],
+                              "status": c["status"], "feedback_note": c.get("feedback_note"),
+                              "created_at": c.get("created_at"), "decided_at": c.get("decided_at")}
+                             for c in cards]}
     with SessionLocal() as s:
         cards = s.scalars(select(InquiryCard).where(
             InquiryCard.lesson_id == lesson_id,
@@ -255,6 +335,28 @@ def approve_inquiry_analysis(lesson_id: str, card_id: str):
     """观点独立审核通过：仅该篇对学生可见；同视角旧通过版自动下线（避免客户端重复）。"""
     from ..models import utcnow
 
+    cb = _cb_inquiry()
+    if cb is not None:
+        from ..storage_cb.lessons import get as _get
+        lesson = _get(lesson_id)
+        if not lesson:
+            raise HTTPException(404, "lesson 不存在")
+        card = cb.get_card(card_id)
+        if not card or card["lesson_id"] != lesson_id or card["origin"] != "ai":
+            raise HTTPException(404, "观点不存在")
+        if card["status"] != "pending_review":
+            raise HTTPException(400, "该观点不在待审核状态")
+        others = [c for c in cb.list_ai_cards(lesson_id)
+                  if c["status"] == "approved" and c["stance"] == card["stance"]
+                  and c["id"] != card_id]
+        for o in others:
+            cb.card_update(o["id"], {"status": "rejected",
+                                     "feedback_note": "已被同视角新版本替换",
+                                     "decided_at": utcnow().isoformat()})
+        cb.card_update(card_id, {"status": "approved", "feedback_note": "",
+                                 "decided_at": utcnow().isoformat()})
+        cb.promote_package(lesson_id, lesson, utcnow().isoformat())
+        return {"card_id": card_id, "status": "approved", "superseded": len(others)}
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
         if not lesson:
@@ -287,6 +389,21 @@ def reject_inquiry_analysis(lesson_id: str, card_id: str, body: AnalysisNoteBody
     note = (body.note or "").strip()
     if not note:
         raise HTTPException(400, "驳回意见必填")
+    cb = _cb_inquiry()
+    if cb is not None:
+        from ..storage_cb.lessons import get as _get
+        lesson = _get(lesson_id)
+        if not lesson:
+            raise HTTPException(404, "lesson 不存在")
+        card = cb.get_card(card_id)
+        if not card or card["lesson_id"] != lesson_id or card["origin"] != "ai":
+            raise HTTPException(404, "观点不存在")
+        if card["status"] not in ("pending_review", "approved"):
+            raise HTTPException(400, "该观点当前不可驳回")
+        cb.card_update(card_id, {"status": "rejected", "feedback_note": note[:500],
+                                 "decided_at": utcnow().isoformat()})
+        cb.touch_lesson(lesson_id, utcnow().isoformat())
+        return {"card_id": card_id, "status": "rejected"}
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
         if not lesson:
@@ -318,6 +435,45 @@ def create_inquiry_stance(lesson_id: str, body: CustomStanceBody):
     name = (body.stance or "").strip()[:40]
     if not name:
         raise HTTPException(400, "视角不能为空")
+    cb = _cb_inquiry()
+    if cb is not None:
+        from ..storage_cb.lessons import get as _get
+        lesson = _get(lesson_id)
+        if not lesson:
+            raise HTTPException(404, "lesson 不存在")
+        if (lesson.get("inquiry_status") or "") == "generating":
+            raise HTTPException(409, "视角正在生成，请完成后再添加")
+        d = cb.pending_draft(lesson_id, "inquiry")
+        pkg = ((d or {}).get("draft_json") if d is not None else None) or lesson.get("inquiry_json")
+        if not pkg:
+            raise HTTPException(400, "请先生成视角卡包")
+        stances = pkg.get("stances") or []
+        for x in stances:
+            if _stance_name(x) == name:
+                cards = [c for c in (pkg.get("cards") or []) if c.get("stance") == name]
+                return {"stance": name, "desc": (x.get("desc") if isinstance(x, dict) else "") or "",
+                        "evidence_count": len(cards), "existed": True}
+        cards = pkg.get("cards") or []
+        try:
+            picked = roles.inquiry_custom_stance(lesson.get("topic") or "", name, cards)
+        except Exception:  # noqa: BLE001  证据挑选失败不阻塞建卡
+            logging.getLogger("inquiry.stance").exception("自定义视角证据挑选失败 lesson=%s", lesson_id)
+            picked = {"desc": "", "evidence": []}
+        by_idx = {c.get("idx"): c for c in cards}
+        extra = []
+        for idx in picked["evidence"][:3]:
+            c = by_idx.get(idx)
+            if c is not None:
+                extra.append({**c, "stance": name,
+                              "summary": f"自定义视角：{c.get('summary') or ''}"[:24]})
+        new_pkg = {**pkg, "stances": list(stances) + [{"stance": name, "desc": picked["desc"]}],
+                   "cards": list(cards) + extra}
+        if d is not None and d.get("draft_json"):
+            cb.update_pending_draft(d["id"], new_pkg)
+        else:
+            cb.update_package(lesson_id, new_pkg, utcnow().isoformat())
+        return {"stance": name, "desc": picked["desc"], "evidence_count": len(extra), "existed": False}
+    from ..models import utcnow
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
         if not lesson:
@@ -378,6 +534,31 @@ def delete_inquiry_stance(lesson_id: str, stance_name: str):
     name = stance_name.strip()
     if not name:
         raise HTTPException(400, "视角名不能为空")
+    cb = _cb_inquiry()
+    if cb is not None:
+        from ..storage_cb.lessons import get as _get
+        lesson = _get(lesson_id)
+        if not lesson:
+            raise HTTPException(404, "lesson 不存在")
+        if (lesson.get("inquiry_status") or "") == "generating":
+            raise HTTPException(409, "视角正在生成，请完成后再删除")
+        d = cb.pending_draft(lesson_id, "inquiry")
+        formal = lesson.get("inquiry_json") or {}
+        draft_pkg = (d or {}).get("draft_json") if d is not None else None
+        found = False
+        for pkg in (formal, draft_pkg):
+            if pkg and any(_stance_name(x) == name for x in (pkg.get("stances") or [])):
+                found = True
+        if not found:
+            raise HTTPException(404, "视角不存在")
+        deleted = 0
+        if formal and any(_stance_name(x) == name for x in (formal.get("stances") or [])):
+            cb.update_package(lesson_id, _drop_stance(formal, name), utcnow().isoformat())
+        if draft_pkg and any(_stance_name(x) == name for x in (draft_pkg.get("stances") or [])):
+            cb.update_pending_draft(d["id"], _drop_stance(draft_pkg, name))
+        deleted = cb.delete_cards_by_stance(lesson_id, name)
+        return {"deleted": name, "deleted_analyses": deleted}
+    from ..models import utcnow
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
         if not lesson:
@@ -411,6 +592,18 @@ def delete_inquiry_analysis(lesson_id: str, card_id: str):
     """删除单篇观点：视角保留（回到未生成观点），已通过观点删除后客户端立即不可见。"""
     from ..models import utcnow
 
+    cb = _cb_inquiry()
+    if cb is not None:
+        from ..storage_cb.lessons import get as _get
+        lesson = _get(lesson_id)
+        if not lesson:
+            raise HTTPException(404, "lesson 不存在")
+        card = cb.get_card(card_id)
+        if not card or card["lesson_id"] != lesson_id or card["origin"] != "ai":
+            raise HTTPException(404, "观点不存在")
+        cb.card_delete(card_id)
+        cb.touch_lesson(lesson_id, utcnow().isoformat())
+        return {"card_id": card_id, "deleted": True}
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
         if not lesson:

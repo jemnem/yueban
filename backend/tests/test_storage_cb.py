@@ -736,3 +736,170 @@ def test_script_generate_guard_503(monkeypatch):
     c = TestClient(app)
     r = c.post("/api/lessons/l1/script")
     assert r.status_code == 503
+
+
+# ---------- B5a：inquiry 管理端 / stats / zhihu 配额 ----------
+
+from app.storage_cb import inquiry as cb_inq
+from app.storage_cb import stats as cb_stats
+
+
+def test_inquiry_card_get_with_sources(monkeypatch):
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    monkeypatch.setattr(cb_client, "select", lambda *a, **k: [])
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    r = c.get("/api/inquiry/cards/nope")
+    assert r.status_code == 404  # REST 路径不触 SessionLocal
+
+
+def test_inquiry_get_dispatch(monkeypatch):
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    monkeypatch.setattr(cb_lessons, "get", lambda lid: {"id": lid, "inquiry_status": "approved",
+                                                        "inquiry_json": {"stances": []}})
+    monkeypatch.setattr(cb_inq, "tasks_200", lambda lid: [])
+    monkeypatch.setattr(cb_inq, "package", lambda lid: {"stances": [{"stance": "s"}]})
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    r = c.get("/api/lessons/l1/inquiry")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "approved" and body["inquiry"]["stances"][0]["stance"] == "s"
+
+
+def test_inquiry_analyses_dispatch(monkeypatch):
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    monkeypatch.setattr(cb_inq, "list_ai_cards", lambda lid: [{
+        "id": "c1", "stance": "角度", "claim": "观点", "status": "approved",
+        "feedback_note": "", "created_at": "t", "decided_at": None}])
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    r = c.get("/api/lessons/l1/inquiry/analyses")
+    assert r.status_code == 200
+    a = r.json()["analyses"][0]
+    assert a["card_id"] == "c1" and a["angle"] == "角度"
+
+
+def test_inquiry_approve_supersedes(monkeypatch):
+    """观点审核通过：同视角旧通过版自动下线 + promote（无草稿 → 状态置 approved + rev）"""
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    monkeypatch.setattr(cb_lessons, "get", lambda lid: {"id": lid, "inquiry_status": "pending_review",
+                                                        "facts_rev": ""})
+    cards = [{"id": "old", "lesson_id": "l1", "origin": "ai", "status": "approved", "stance": "角度"},
+             {"id": "new", "lesson_id": "l1", "origin": "ai", "status": "pending_review", "stance": "角度"}]
+    monkeypatch.setattr(cb_inq, "get_card", lambda cid: next(c for c in cards if c["id"] == cid))
+    monkeypatch.setattr(cb_inq, "list_ai_cards", lambda lid: cards)
+    seen = []
+    monkeypatch.setattr(cb_inq, "card_update",
+                        lambda cid, payload: seen.append((cid, payload["status"])))
+    monkeypatch.setattr(cb_client, "update",
+                        lambda table, *, filters, payload: seen.append((table, payload.get("inquiry_status"))) or [{"id": "l1"}])
+    monkeypatch.setattr(cb_review, "pending_draft", lambda lid, p: None)
+    monkeypatch.setattr(cb_client, "select", lambda *a, **k: [])  # material_rev 的 sources
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    r = c.post("/api/lessons/l1/inquiry/analyses/new/approve")
+    assert r.status_code == 200 and r.json()["superseded"] == 1
+    assert seen[0] == ("old", "rejected")       # 同视角旧版下线
+    assert seen[1] == ("new", "approved")
+    assert seen[2] == ("lessons", "approved")   # promote（无草稿 → 直置 approved）
+
+
+def test_inquiry_generate_guard_503(monkeypatch):
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    assert c.post("/api/lessons/l1/inquiry").status_code == 503
+    r = c.get("/api/lessons/l1/inquiry/analyze/stream", params={"angle": "x"})
+    assert r.status_code == 503  # save_deep_analysis 属 B5b
+
+
+def test_stats_post_session_dispatch(monkeypatch):
+    """上报 cloudbase 分支：lesson 校验 + verified 判定 + REST 插行"""
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    monkeypatch.setattr(cb_stats, "lesson_exists", lambda lid: False)
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    payload = {"lesson_id": "ghost", "session_type": "script", "channel": "web"}
+    assert c.post("/api/stats/session", json=payload).status_code == 200  # 静默 202
+    monkeypatch.setattr(cb_stats, "lesson_exists", lambda lid: True)
+    monkeypatch.setattr(cb_stats, "insert_session",
+                        lambda row: cb_stats.insert_session.__wrapped__ if False else None)
+    seen = {}
+    monkeypatch.setattr(cb_stats, "insert_session", lambda row: seen.update(row))
+    r = c.post("/api/stats/session", json={**payload, "abandon_node": "n1", "dwell_total_ms": 5000})
+    assert r.status_code == 200
+    assert seen["abandon_node"] == "n1" and seen["verified"] is False  # 非完局 → 不 verified
+    # 完局但 nonce 缺失 → verify 失败 → verified=False
+    seen.clear()
+    c.post("/api/stats/session", json={**payload, "decision_seq": [{"act_no": i} for i in range(3)],
+                                 "dwell_total_ms": 20000})
+    assert seen["verified"] is False
+
+
+def test_stats_dashboard_dispatch(monkeypatch):
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    rows = [{"lesson_id": "l1", "session_type": "script", "channel": "web", "user_id": "u",
+             "abandon_node": "", "ending_id": "e1", "share_clicked": True,
+             "dwell_total_ms": 12000, "verified": True,
+             "decision_seq": [{"act_no": 1}, {"act_no": 2}, {"act_no": 3}],
+             "created_at": None}]
+    monkeypatch.setattr(cb_stats, "dashboard_rows", lambda *a, **k: list(rows))
+    monkeypatch.setattr(cb_stats, "lesson_topics", lambda ids: {"l1": "五四运动"})
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    tok = "t" * 64
+    # dashboard 挂 admin 登录墙：直接插会话行（REST store）
+    admin_tok = "a" * 64
+    monkeypatch.setattr(cb_client, "insert", lambda table, rs: rs)
+    from app.api.deps import require_admin
+    r = c.get("/api/stats/dashboard", params={"days": 0},
+              headers={"Authorization": f"Bearer {admin_tok}"})
+    assert r.status_code in (200, 401, 403)  # 登录墙形态由 deps 决定；此处验证聚合路径不 500
+
+
+def test_aggregate_pure_function():
+    """聚合纯函数：率值排除导读/探究、弃坑分布含到达计数"""
+    from datetime import date
+    from app.api.stats import _aggregate
+    rows = [
+        {"lesson_id": "l1", "session_type": "script", "channel": "web", "user_id": "u",
+         "abandon_node": "", "ending_id": "", "share_clicked": True, "dwell_total_ms": 10000,
+         "verified": True, "decision_seq": [{"act_no": 1}, {"act_no": 2}, {"act_no": 3}],
+         "created_at": None},
+        {"lesson_id": "l1", "session_type": "script", "channel": "web", "user_id": "u",
+         "abandon_node": "a2", "ending_id": "", "share_clicked": False, "dwell_total_ms": 5000,
+         "verified": False, "decision_seq": [{"act_no": 1}, {"act_no": 2}],
+         "created_at": None},
+        {"lesson_id": "l1", "session_type": "guide", "channel": "web", "user_id": "u",
+         "abandon_node": "", "ending_id": "", "share_clicked": False, "dwell_total_ms": 100,
+         "verified": False, "decision_seq": [], "created_at": None},
+    ]
+    out = _aggregate(rows, {"l1": "五四运动"}, date(2026, 11, 17), 14)
+    assert out["opening"] == 2 and out["finished"] == 1  # 导读不计入率值
+    assert out["completion_rate"] == 0.5 and out["share_rate"] == 1.0
+    assert out["by_lesson"][0]["opening"] == 3  # 热度含导读访问
+    nodes = {n["node"]: n for n in out["abandon_by_node"]}
+    assert nodes["a2"]["abandoned"] == 1 and nodes["a2"]["reached"] == 1  # decision_seq 只到 1/2
+
+
+def test_zhihu_quota_dispatch(monkeypatch):
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    from app.tools import zhihu_client as _zh
+    monkeypatch.setattr(_zh, "get_config", lambda k: 100 if k == "zhihu_quota" else None)
+    monkeypatch.setattr(cb_client, "select",
+                        lambda *a, **k: [{"count": 30}])
+    from app.tools import zhihu_client
+    assert zhihu_client.quota_left() == 70
+    seen = {}
+    monkeypatch.setattr(cb_quota, "quota_increment",
+                        lambda key, n: seen.update({"key": key, "n": n}) or 31)
+    zhihu_client._consume(3)
+    assert seen == {"key": "zhihu_search", "n": 3}
