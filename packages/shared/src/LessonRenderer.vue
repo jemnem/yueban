@@ -181,7 +181,7 @@ const tip = computed(() => bySeed([
           </p>
           <button class="exit-cta" @click.stop="emit('sandbox')">{{ sandboxLabel }} →</button>
           <div v-if="scriptLabel"><button class="exit-cta script" @click.stop="emit('script')">{{ scriptLabel }} →</button></div>
-          <div v-if="backLabel"><button class="exit-cta back" @click.stop="emit('back')">{{ backLabel }} →</button></div>
+          <div v-if="backLabel"><button class="exit-cta back" @click.stop="emit('back')">← {{ backLabel }}</button></div>
           <div class="exit-note">推演 · 非史实 · 结局由你改写</div>
         </div>
       </section>
@@ -193,7 +193,7 @@ const tip = computed(() => bySeed([
       <span class="pager">{{ cur + 1 }} / {{ screens.length }}</span>
     </template>
     <!-- 常驻回卷宗指引：任何一屏都可返回（此前只有出口屏有，翻到一半回不去） -->
-    <button v-if="backLabel" class="back-float" @click.stop="emit('back')">‹ {{ backLabel }}</button>
+    <button v-if="backLabel" class="back-float" @click.stop="emit('back')">← {{ backLabel }}</button>
   </div>
 </template>
 
@@ -265,13 +265,13 @@ figcaption { font-family: var(--font-ui); font-size: 12px; color: var(--ink3, #8
 
 .zone { position: absolute; top: 0; bottom: 0; width: 30%; border: none; background: transparent; cursor: pointer; }
 .zone.left { left: 0 } .zone.right { right: 0 }
-/* 常驻回卷宗浮层：钉在视口左上，高于翻页热区；半透明纸底不遮正文 */
+/* 常驻回卷宗浮层：对齐深度探究页 ghost 设计（透明底 + 细描边 + 箭头「← 回卷宗」） */
 .back-float {
   position: fixed; top: 12px; left: 12px; z-index: 8; cursor: pointer;
-  font-family: var(--font-ui); font-size: 13px; letter-spacing: .08em;
-  color: var(--ink2, #463e37); background: color-mix(in srgb, var(--paper2, #faf7ef) 88%, transparent);
-  border: 1px solid var(--line2, #c9bfa9); border-radius: 999px; padding: 7px 16px 7px 13px;
-  box-shadow: 0 2px 10px rgba(32,24,16,.12); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+  font-family: var(--font-ui); font-size: 12.5px; letter-spacing: .08em;
+  color: var(--ink2, #463e37); background: transparent;
+  border: 1px solid var(--line2, #c9bfa9); border-radius: 12px; padding: 7px 14px;
+  transition: border-color .15s, color .15s;
 }
 .back-float:hover { color: var(--primary); border-color: var(--primary); }
 .pager { position: fixed; right: 20px; bottom: var(--pager-bottom, 16px); z-index: 6; pointer-events: none; font-family: var(--font-ui); font-size: var(--text-xs, 12px); color: var(--ink3, #8c8278); }  /* fixed：长屏滚动时页标始终钉在视口右下角，不混入内容 */

@@ -45,6 +45,8 @@ const view = reactive({ x: 0, y: 0, k: 1 })
 const isMobile = ref(false)
 function fitOf() {
   const el = boardEl.value!
+  // 移动端 SVG 用 slice 铺满（CSS flex 拉高不再产生上下信箱空隙），映射系数取 max 与之同步
+  if (isMobile.value) return Math.max(el.clientWidth / CANVAS.w, el.clientHeight / CANVAS.h) || 1
   return Math.min(el.clientWidth / CANVAS.w, el.clientHeight / CANVAS.h) || 1
 }
 const mobileK = () => Math.min(6, Math.max(2.5, 1.5 / fitOf()))
@@ -54,7 +56,10 @@ function flyToNode() {
   if (!n || !svg) return
   const rect = svg.getBoundingClientRect()
   const w = rect.width, h = rect.height
-  const fit = Math.min(w / CANVAS.w, h / CANVAS.h)
+  // 映射系数与 SVG preserveAspectRatio 同源：移动端 slice 取 max，桌面 meet 取 min
+  const fit = isMobile.value
+    ? Math.max(w / CANVAS.w, h / CANVAS.h)
+    : Math.min(w / CANVAS.w, h / CANVAS.h)
   const offX = (w - CANVAS.w * fit) / 2, offY = (h - CANVAS.h * fit) / 2
   const sx = offX + (view.x + n.x! * view.k) * fit
   const sy = offY + (view.y + n.y! * view.k) * fit
@@ -65,8 +70,13 @@ function flyToNode() {
   // 小屏（引言卡挤占后 svg 矮）固定 0.64 仍可能把卫星顶出上缘 → 按 cyMin 实测值放大重心，上限 0.8
   const cyMin = 101 * view.k * fit + 26
   const mRatio = Math.min(Math.max(0.64, cyMin / h), 0.8)
-  const gx = (w * 0.5 - offX) / fit - (n.x ?? 0) * view.k
-  const gy = (h * (isMobile.value ? mRatio : 0.5) - offY) / fit - cyW * view.k
+  let gx = (w * 0.5 - offX) / fit - (n.x ?? 0) * view.k
+  let gy = (h * (isMobile.value ? mRatio : 0.5) - offY) / fit - cyW * view.k
+  if (isMobile.value) {
+    // slice 裁切下夹紧平移目标：画布四边始终盖住视口，不露画布外的空底（slice 时 offX/offY ≤ 0）
+    gx = Math.max(Math.min(gx, -offX / fit), (w - offX) / fit - CANVAS.w * view.k)
+    gy = Math.max(Math.min(gy, -offY / fit), (h - offY) / fit - CANVAS.h * view.k)
+  }
   const fx0 = view.x, fy0 = view.y, t0 = performance.now()
   const step = (t: number) => {
     const p = Math.min((t - t0) / 600, 1), e = 1 - Math.pow(1 - p, 3)
@@ -318,7 +328,7 @@ defineExpose({ state, view })
       <div class="sb-spacer"></div>
       <span class="sb-collect" v-if="seenEndings.size">结局 {{ seenEndings.size }}/{{ data.endings.length }}</span>
       <button v-if="isMobile && !state.ended" class="sb-btn sb-dw-btn" @click="drawerOpen = true">态势 ▾</button>
-      <button v-if="!preview" class="sb-btn" @click="emit('back')">返回卷宗</button>
+      <button v-if="!preview" class="sb-btn" @click="emit('back')">← 回卷宗</button>
       <button v-if="!isMobile" class="sb-btn" @click="restart">重开沙盘</button>
     </header>
     <main class="sb-main">
@@ -329,7 +339,8 @@ defineExpose({ state, view })
           <span class="sb-lead-hint">▲ 点击图中选项，做出你的抉择</span>
           <span class="sb-legend-m"><span v-for="l in legend" :key="l.name"><i :style="{ background: l.color }"></i>{{ l.name }}</span></span>
         </div>
-        <svg :viewBox="`0 0 ${CANVAS.w} ${CANVAS.h}`" role="img" aria-label="沙盘地图">
+        <svg :viewBox="`0 0 ${CANVAS.w} ${CANVAS.h}`" :preserveAspectRatio="isMobile ? 'xMidYMid slice' : 'xMidYMid meet'"
+          role="img" aria-label="沙盘地图">
           <defs>
             <pattern id="grid" width="62" height="62" patternUnits="userSpaceOnUse">
               <path d="M62 0H0V62" fill="none" stroke="rgba(0,0,0,.07)" stroke-width=".5" />
@@ -521,7 +532,7 @@ defineExpose({ state, view })
 .sb-tag { border: 1px solid var(--primary); color: var(--primary); font-size: 11px; letter-spacing: .18em; padding: 3px 12px; border-radius: 999px; }
 .sb-spacer { flex: 1; }
 .sb-collect { font-size: 12px; color: var(--gold, #a86b1d); }
-.sb-btn { border: 1px solid var(--line2, #c9bfa9); background: var(--paper2, #faf7ef); color: var(--ink2, #463e37); font-size: 12px; padding: 6px 14px; cursor: pointer; letter-spacing: .12em; }
+.sb-btn { border: 1px solid var(--line2, #c9bfa9); background: transparent; color: var(--ink2, #463e37); font-size: 12px; padding: 6px 14px; cursor: pointer; letter-spacing: .12em; border-radius: 12px; }  /* 对齐深度探究 ghost 设计：透明底细描边 */
 .sb-btn:hover { border-color: var(--gold, #a86b1d); color: var(--gold, #a86b1d); }
 .sb-main { flex: 1; display: flex; min-height: 0; }
 .sb-board { flex: 1; position: relative; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
