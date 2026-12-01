@@ -19,6 +19,7 @@ DYNASTIES: list[tuple[str, str, str]] = [
     ("ming", "明", "近世"),
     ("qing", "清", "近世"),
     ("modern", "近现代", "近现代"),
+    ("other", "其他", "其他"),  # 人工兜底项：不属于任何时期段的卷宗（如跨期专题）；不参与关键词自动归类
 ]
 DYNASTY_IDS = {d[0] for d in DYNASTIES}
 

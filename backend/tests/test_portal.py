@@ -115,6 +115,10 @@ def test_catalog_dynasty_fallback_override_and_validation():
     assert client.patch(f"/api/lessons/{lid}", json={"dynasty": ""}, headers=h).status_code == 200
     card = next(p for p in client.get("/api/catalog").json()["packages"] if p["lesson_id"] == lid)
     assert card["dynasty"] == "sanguo"
+    # other 枚举可人工选定（跨期/无归属卷宗的兜底项）
+    assert client.patch(f"/api/lessons/{lid}", json={"dynasty": "other"}, headers=h).status_code == 200
+    card = next(p for p in client.get("/api/catalog").json()["packages"] if p["lesson_id"] == lid)
+    assert card["dynasty"] == "other"
 
 
 def test_new_tables_created():

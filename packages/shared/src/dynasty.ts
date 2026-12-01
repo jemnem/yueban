@@ -14,6 +14,7 @@ export const DYNASTIES: DynastyMeta[] = [
   { id: 'ming', label: '明', group: '近世' },
   { id: 'qing', label: '清', group: '近世' },
   { id: 'modern', label: '近现代', group: '近现代' },
+  { id: 'other', label: '其他', group: '其他' }, // 人工兜底项，不参与自动归类
 ]
 
 const DYNASTY_LABELS = new Map(DYNASTIES.map((d) => [d.id, d.label]))
