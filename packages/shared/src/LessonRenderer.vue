@@ -126,6 +126,8 @@ const tip = computed(() => bySeed([
 
     <button class="zone left" aria-label="上一屏" @click="prev" />
     <button class="zone right" aria-label="下一屏" @click="next" />
+    <!-- 常驻回卷宗指引：任何一屏都可返回（此前只有出口屏有，翻到一半回不去） -->
+    <button v-if="backLabel" class="back-float" @click.stop="emit('back')">‹ {{ backLabel }}</button>
     <span class="pager">{{ cur + 1 }} / {{ screens.length }}</span>
   </div>
 </template>
@@ -198,6 +200,15 @@ figcaption { font-family: var(--font-ui); font-size: 12px; color: var(--ink3, #8
 
 .zone { position: absolute; top: 0; bottom: 0; width: 30%; border: none; background: transparent; cursor: pointer; }
 .zone.left { left: 0 } .zone.right { right: 0 }
+/* 常驻回卷宗浮层：钉在视口左上，高于翻页热区；半透明纸底不遮正文 */
+.back-float {
+  position: fixed; top: 12px; left: 12px; z-index: 8; cursor: pointer;
+  font-family: var(--font-ui); font-size: 13px; letter-spacing: .08em;
+  color: var(--ink2, #463e37); background: color-mix(in srgb, var(--paper2, #faf7ef) 88%, transparent);
+  border: 1px solid var(--line2, #c9bfa9); border-radius: 999px; padding: 7px 16px 7px 13px;
+  box-shadow: 0 2px 10px rgba(32,24,16,.12); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+}
+.back-float:hover { color: var(--primary); border-color: var(--primary); }
 .pager { position: fixed; right: 20px; bottom: var(--pager-bottom, 16px); z-index: 6; pointer-events: none; font-family: var(--font-ui); font-size: var(--text-xs, 12px); color: var(--ink3, #8c8278); }  /* fixed：长屏滚动时页标始终钉在视口右下角，不混入内容 */
 .deck .pager { color: inherit; opacity: .45; }
 </style>

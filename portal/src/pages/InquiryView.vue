@@ -31,6 +31,7 @@ async function load() {
   <main class="page">
     <div class="meta-row">
       <span>第肆折 · 深度探究</span>
+      <button class="ghost back-pkg" @click="$router.push(`/pkg/${lessonId}`)">← 回卷宗</button>
     </div>
     <InquiryReader :analyses="analyses" :load-card="getInquiryCard" />
     <p v-if="err" class="err">{{ err }}</p>

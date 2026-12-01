@@ -169,8 +169,9 @@ body::before {
 
 /* ---------- 游玩页（竖屏纪律） ---------- */
 .play-wrap { flex: 1; width: 100%; max-width: 520px; margin: 0 auto; padding: 0 16px 40px; display: flex; flex-direction: column; }
-.meta-row { display: flex; justify-content: space-between; color: rgba(246, 239, 227, 0.6); font-size: 12px; padding: 10px 2px; }
+.meta-row { display: flex; justify-content: space-between; align-items: center; color: rgba(246, 239, 227, 0.6); font-size: 12px; padding: 10px 2px; }
 .meta-row .fate b { color: var(--gold); }
+.meta-row .back-pkg { margin-top: 0; padding: 6px 14px; font-size: 12px; flex: none; }
 .paper {
   background: var(--paper); border-radius: var(--radius); box-shadow: var(--shadow);
   padding: 22px 20px; position: relative; border: 1px solid rgba(166, 124, 46, 0.22);
