@@ -95,7 +95,11 @@ const riverY = computed(() => riverOf(props.data))
 function snap() { return { ...state.bars } }
 function snapshotOf(s: SandboxStep) { return s.snapshot }
 
-function choose(optIdx: number) {
+const pendingNext = ref('')
+const resultSheet = ref<null | { oldBars: Record<string, number>; opt: SandboxStep['opt']; nextStage: number | null }>(null)
+const drawerOpen = ref(false)
+
+function applyChoice(optIdx: number) {
   if (state.ended || !curNode.value) return
   const opt = curNode.value.opts[optIdx]
   if (!opt) return
@@ -114,7 +118,19 @@ function choose(optIdx: number) {
   selSat.value = null
   if (opt.end) { finish(opt.end); return }
   if (!nextOf(curNode.value.id, opt)) { finish(judgeEnding(props.data, { ...state.bars })); return }
-  state.cur = nextOf(curNode.value.id, opt)!
+  pendingNext.value = nextOf(curNode.value.id, opt)!  // 推进动作延迟：移动端等结果浮层「继续」再切关口
+}
+
+function choose(optIdx: number) {
+  if (state.ended || !curNode.value || resultSheet.value || pendingNext.value) return  // 结果浮层打开时屏蔽快捷键推进
+  applyChoice(optIdx)
+  advanceNext()
+}
+
+function advanceNext() {
+  if (!pendingNext.value) return
+  state.cur = pendingNext.value
+  pendingNext.value = ''
   if (isMobile.value) view.k = mobileK()  // 移动端一屏一关口：可读字号聚焦当前关
   nodeEnterAt = Date.now() // 埋点：重置本节点 dwell 起点
   flyToNode()
@@ -143,6 +159,8 @@ function rewind(stepIdx: number) {
   const step = state.path[stepIdx]
   if (!step) return
   selSat.value = null
+  resultSheet.value = null
+  pendingNext.value = ''
   state.bars = { ...step.snapshot.bars }
   state.scene = step.snapshot.scene || ''
   state.cur = step.nodeId
@@ -155,6 +173,9 @@ function rewind(stepIdx: number) {
 
 function restart() {
   selSat.value = null
+  resultSheet.value = null
+  drawerOpen.value = false
+  pendingNext.value = ''
   state.bars = barsOf(props.data)
   state.path = []
   state.cur = nodes.value[0]?.id ?? ''
@@ -225,8 +246,31 @@ function onSat(n: { id: string }, oi: number) {
 const selNode = computed(() => (selSat.value ? nodeById(selSat.value.nodeId) : null))
 const selOpt = computed(() => (selNode.value && selSat.value ? selNode.value.opts[selSat.value.idx] : null))
 function confirmSat() {
-  if (selSat.value) choose(selSat.value.idx)
+  if (!selSat.value || !selNode.value || !selOpt.value) return
+  const opt = selOpt.value
+  const oldBars: Record<string, number> = { ...state.bars }
+  applyChoice(selSat.value.idx)
+  drawerOpen.value = false
+  // 移动端结果浮层（原型状态二）：印章 + 旧值→新值 + 叙事反馈；已完局则直接由终局面板接管
+  if (!state.ended && pendingNext.value) {
+    const nextNode = nodeById(pendingNext.value)
+    resultSheet.value = { oldBars, opt, nextStage: nextNode?.stage ?? null }
+  }
 }
+function continueNext() {
+  resultSheet.value = null
+  advanceNext()
+}
+const resultChips = computed(() => {
+  if (!resultSheet.value) return []
+  const oldB = resultSheet.value.oldBars
+  return props.data.bars
+    .filter((b) => Math.round(oldB[b.id] ?? 0) !== Math.round(state.bars[b.id] ?? 0))
+    .map((b) => {
+      const fmt = (v: number) => (b.id === 'time' ? timeLabel(props.data.timeLabels, v) : String(Math.round(v)))
+      return { name: b.name.slice(0, 2), o: fmt(oldB[b.id] ?? 0), nv: fmt(state.bars[b.id] ?? 0), up: (state.bars[b.id] ?? 0) > (oldB[b.id] ?? 0) }
+    })
+})
 // 溯源折叠（诚实定位：应用内给依据原文 + 摘要条目 + 复制链接，全文交给浏览器）
 const basisOpenKey = ref('')
 function copySrcLink(si: number) {
@@ -241,7 +285,12 @@ function onCardLeave() { hl.value = '' }
 
 // ---------- 键盘 ----------
 function onKey(e: KeyboardEvent) {
-  if (state.ended) { if (e.key === 'Escape') state.ended = null; return }
+  if (e.key === 'Escape') {
+    if (drawerOpen.value) { drawerOpen.value = false; return }
+    if (selSat.value) { selSat.value = null; return }
+    if (state.ended) { state.ended = null; return }
+  }
+  if (state.ended) return
   if (['1', '2', '3'].includes(e.key)) choose(Number(e.key) - 1)
   if (e.key === 'Backspace' && state.path.length) { e.preventDefault(); rewind(state.path.length - 1) }
 }
@@ -268,6 +317,7 @@ defineExpose({ state, view })
       <span class="sb-tag">推 演 · 非 史 实</span>
       <div class="sb-spacer"></div>
       <span class="sb-collect" v-if="seenEndings.size">结局 {{ seenEndings.size }}/{{ data.endings.length }}</span>
+      <button v-if="isMobile && !state.ended" class="sb-btn sb-dw-btn" @click="drawerOpen = true">态势 ▾</button>
       <button v-if="!preview" class="sb-btn" @click="emit('back')">返回卷宗</button>
       <button v-if="!isMobile" class="sb-btn" @click="restart">重开沙盘</button>
     </header>
@@ -339,21 +389,42 @@ defineExpose({ state, view })
               text-anchor="middle" class="floatd" :fill="floatText.hist ? 'var(--secondary)' : 'var(--gold)'">{{ floatText.text }}</text>
           </g>
         </svg>
-        <!-- 移动端确认卡：点卫星后浮现该选择全文，确认才生效 -->
+        <!-- 移动端确认卡（原型状态一）：眉标 + 印章标题 + 依据 + 涨跌 chips + 全宽落子 -->
+        <div class="sb-cf-mask" v-if="isMobile && selOpt" @click="selSat = null"></div>
         <div class="sb-confirm" v-if="isMobile && selOpt && selNode">
-          <span class="sb-hist" :class="{ alt: !selOpt.hist }">{{ selOpt.hist ? '正史之路' : '改写推演' }}</span>
+          <div class="sb-cf-head">
+            <span class="sb-cf-eyebrow">你 的 抉 择</span>
+            <span class="sb-hist" :class="{ alt: !selOpt.hist }">{{ selOpt.hist ? '正史之路' : '改写推演' }}</span>
+            <button class="cf-close" @click.stop="selSat = null">收起</button>
+          </div>
           <h4>{{ selOpt.seal }} {{ selOpt.label }}</h4>
+          <p class="sb-cf-basis" v-if="selOpt.basis">{{ selOpt.basis }}</p>
           <div class="sb-chips">
             <span v-for="[id, d] in Object.entries(selOpt.deltas || {})" :key="id" class="sb-chip"
               :style="{ color: data.bars.find((b) => b.id === id)?.color, borderColor: data.bars.find((b) => b.id === id)?.color }">
               {{ data.bars.find((b) => b.id === id)?.name.slice(0, 2) }}{{ d > 0 ? '▲' + d : d < 0 ? '▼' + (-d) : '持平' }}
             </span>
           </div>
-          <div class="sb-cf-actions">
-            <button class="cf-cancel" @click.stop="selSat = null">取消</button>
-            <button class="cf-ok" @click.stop="confirmSat">确认此选择</button>
-          </div>
+          <button class="cf-ok" @click.stop="confirmSat">落 子</button>
         </div>
+        <!-- 移动端结果浮层（原型状态二）：印章 + 旧值→新值 + 叙事反馈 + 继续推演 -->
+        <template v-if="isMobile && resultSheet">
+          <div class="sb-rs-mask"></div>
+          <div class="sb-result">
+            <div class="sb-rs-head">
+              <div class="sb-rs-seal">{{ resultSheet.opt.seal }}</div>
+              <div>
+                <span class="sb-cf-eyebrow">已 落 子</span>
+                <h4>{{ resultSheet.opt.label }}</h4>
+              </div>
+            </div>
+            <div class="sb-chips">
+              <span v-for="c in resultChips" :key="c.name" class="sb-chip sb-rs-chip" :class="c.up ? 'up' : 'down'">{{ c.name }} {{ c.o }} → {{ c.nv }}</span>
+            </div>
+            <p class="sb-rs-scene" v-if="resultSheet.opt.scene">{{ resultSheet.opt.scene }}</p>
+            <button class="cf-next" @click.stop="continueNext">{{ resultSheet.nextStage ? `关口${resultSheet.nextStage} · 继续推演` : '查 看 终 局' }}</button>
+          </div>
+        </template>
         <div class="sb-opts" v-if="!isMobile && curNode && !state.ended">
           <div v-for="(o, i) in curNode.opts" :key="i" class="sb-opt" tabindex="0" role="button"
             @click="choose(i)" @mouseenter="onCardEnter(i)" @mouseleave="onCardLeave()"
@@ -393,6 +464,23 @@ defineExpose({ state, view })
       </aside>
     </main>
 
+    <!-- 移动端态势抽屉：常驻态势/情势栏收进底部抽屉，地图占满剩余空间 -->
+    <template v-if="isMobile">
+      <div class="sb-drawer-mask" v-if="drawerOpen" @click="drawerOpen = false"></div>
+      <div class="sb-drawer" :class="{ open: drawerOpen }">
+        <div class="sb-dw-head">
+          <span class="sb-cap">态 势 · 情 势</span>
+          <button class="cf-close" @click="drawerOpen = false">收起</button>
+        </div>
+        <div class="sb-barrow" v-for="b in data.bars" :key="b.id">
+          <div class="sb-bl"><b>{{ b.name }}</b><span>{{ b.id === 'time' ? timeLabel(data.timeLabels, state.bars[b.id]) : Math.round(state.bars[b.id]) }}</span></div>
+          <div class="sb-track"><div class="sb-fill" :style="{ width: Math.min(state.bars[b.id], 100) + '%', background: b.color }"></div></div>
+        </div>
+        <div class="sb-cap sb-dw-cap">情 势</div>
+        <div class="sb-scene">{{ state.scene }}</div>
+      </div>
+    </template>
+
     <!-- 终局面板 -->
     <div class="sb-overlay" v-if="ending">
       <div class="sb-panel">
@@ -426,7 +514,7 @@ defineExpose({ state, view })
 </template>
 
 <style scoped>
-.sb { height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font-family: var(--font-ui, var(--font-content)); }
+.sb { height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font-family: var(--font-ui, var(--font-content)); position: relative; }  /* relative：移动端抽屉/浮层的定位锚 */
 .sb-head { display: flex; align-items: center; gap: 14px; padding: 12px 22px; border-bottom: 1px solid var(--line, #dcd3c1); flex-wrap: wrap; }
 .sb-title { font-family: var(--font-content); font-size: 21px; font-weight: 700; letter-spacing: .14em; }
 .sb-title small { font-size: 12px; color: var(--ink3, #8c8278); letter-spacing: .3em; margin-left: 10px; }
@@ -510,44 +598,72 @@ text.floatd { animation: sb-float 1.5s ease-out both; font-family: var(--font-co
   .sb-aside { overflow: visible; }
 }  /* 终局遮罩深色底：浅色面板浮起有层次，背景完全隐藏 */
 
-/* 移动端方案 A（≤768px）：上下堆叠——地图全宽在上，态势/选项面板在下 */
+/* 移动端方案 B（≤768px，原型定稿 2026-12-01）：去掉常驻态势/情势栏与悬浮选项卡条，
+   地图占满 header+引言卡之外的全部空间；选择入口只有卫星（两段式确认卡）；
+   态势数据收进 header「态势 ▾」抽屉 */
 @media (max-width: 768px) {
   .sb { height: 100vh; }
   .sb-head { padding: 10px 12px; gap: 8px; }
   .sb-title { font-size: 16px; }
   .sb-main { flex-direction: column; }
-  .sb-board { flex: none; height: 54vh; display: flex; flex-direction: column; touch-action: pan-y; }  /* 视图锁定：从地图起手的纵向滑动交给页面滚动；加高给卫星完整空间，态势栏自然下移 */
+  .sb-board { flex: 1; min-height: 0; display: flex; flex-direction: column; }  /* 地图占满：无下方面板分高 */
   .sb-board svg { flex: 1; min-height: 0; height: auto; }
-  .sb-lead-m { display: block; margin: 5px 8px; padding: 6px 10px; border: 1px solid var(--gold, #a86b1d); background: var(--paper2, #faf7ef); font-size: 12.5px; line-height: 1.6; color: var(--ink2, #463e37); text-align: left; }
+  .sb-lead-m { display: block; margin: 5px 8px; padding: 6px 10px; border: 1px solid var(--gold, #a86b1d); background: var(--paper2, #faf7ef); font-size: 12.5px; line-height: 1.6; color: var(--ink2, #463e37); text-align: left; flex: none; }
   /* 关口标尺（画布顶部 stagecap）在移动端收进引言卡，画布顶部全留给卫星选项 */
   .stagecap { display: none; }
   .sb-lead-cap { display: block; font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--primary); margin-bottom: 3px; }
   .sb-lead-txt { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }  /* 长引言限 3 行：引言卡过高会挤压地图、顶掉卫星 */
-  .sb-aside { padding-top: 12px; gap: 10px; }
-  .sb-cap { margin-bottom: 0; }
-  .sb-scene { border-left: 3px solid var(--primary); padding-left: 12px; font-size: 13px; line-height: 1.8; }
+  .sb-aside { display: none; }  /* 态势/情势收进底部抽屉（sb-drawer），不再常驻 */
   .sb-legend-m { display: flex; justify-content: flex-end; gap: 10px; align-items: center; margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--line, #dcd3c1); font-size: 10px; color: var(--ink3, #8c8278); }
   .sb-legend-m i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; margin-right: 4px; }
-  .sb-aside { width: 100%; border-left: none; border-top: 1px solid var(--line, #dcd3c1); padding-bottom: 70px; }
-  /* 选项卡：移动端仍悬浮横滑（小屏纵向空间优先） */
-  .sb-opts { position: absolute; left: 8px; right: 8px; bottom: 10px; transform: none; overflow-x: auto; justify-content: flex-start; padding: 4px; background: none; }
-  .sb-opt { width: 172px; flex-shrink: 0; padding: 8px 10px 6px; }
-  .sb-seal { display: none; }  /* 大印章与标签重复，移动端收起 */
-  .sb-opt h4 { font-size: 13px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-  .sb-basis-row, .sb-basis-detail { display: none; }  /* 依据详情折叠收起（桌端仍可见） */
-  .sb-chips { gap: 4px; margin-bottom: 0; }
-  .sb-chip { font-size: 10px; padding: 0 6px; }
+  .sb-dw-btn { padding: 5px 10px; }
 }
 </style>
 
 <style scoped>
-/* 移动端确认卡：点卫星后的选择全文 + 确认/取消 */
-.sb-confirm { position: absolute; left: 8px; right: 8px; bottom: 8px; z-index: 7; background: var(--paper2, #faf7ef); border: 1px solid var(--gold, #a86b1d); padding: 12px 14px; box-shadow: 0 8px 30px rgba(32, 24, 16, 0.3); }
-.sb-confirm h4 { font-family: var(--font-content); font-size: 15px; letter-spacing: 0.06em; margin: 8px 0; color: var(--ink, #2b2420); }
-.sb-confirm .sb-cf-actions { display: flex; gap: 8px; margin-top: 10px; }
-.sb-confirm .cf-ok, .sb-confirm .cf-cancel { flex: 1; padding: 10px; font-size: 14px; cursor: pointer; letter-spacing: 0.1em; }
-.sb-confirm .cf-ok { background: var(--primary); color: #fff; border: none; }
-.sb-confirm .cf-cancel { background: transparent; border: 1px solid var(--line2, #c9bfa9); color: var(--ink2, #463e37); }
+/* 移动端确认卡 / 结果浮层（原型定稿 2026-12-01）：底部 sheet 化，遮罩可关确认卡 */
+.sb-cf-mask, .sb-rs-mask { position: absolute; inset: 0; z-index: 8; background: rgba(32, 24, 16, 0.22); }
+.sb-confirm, .sb-result { position: absolute; left: 0; right: 0; bottom: 0; z-index: 9;
+  background: var(--paper2, #faf7ef); border-top: 2px solid var(--gold, #a86b1d); border-radius: 16px 16px 0 0;
+  padding: 12px 16px calc(14px + env(safe-area-inset-bottom)); box-shadow: 0 -8px 30px rgba(32, 24, 16, 0.28);
+  animation: sb-sheet-up 0.28s ease-out; }
+@keyframes sb-sheet-up { from { transform: translateY(100%); } to { transform: translateY(0); } }
+.sb-cf-head { display: flex; align-items: center; gap: 8px; }
+.sb-cf-eyebrow { font-size: 11px; letter-spacing: 0.18em; color: var(--ink3, #8c8278); }
+.sb-confirm .sb-hist { position: static; margin-left: auto; }
+.cf-close { font-size: 12px; color: var(--ink3, #8c8278); background: none; border: none; padding: 2px 4px; }
+.sb-confirm .sb-hist + .cf-close { margin-left: 6px; }
+.sb-confirm h4 { font-family: var(--font-content); font-size: 17px; letter-spacing: 0.06em; margin: 8px 0 4px; color: var(--ink, #2b2420); }
+.sb-cf-basis { font-size: 12.5px; line-height: 1.7; color: var(--ink2, #463e37); margin: 0 0 8px;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.sb-confirm .sb-chips { margin-bottom: 12px; }
+.sb-confirm .cf-ok { width: 100%; padding: 12px; font-size: 14.5px; background: var(--primary); color: #fff;
+  border: none; letter-spacing: 0.35em; text-indent: 0.35em; cursor: pointer; }
+/* 结果浮层：印章 + 旧值→新值 chips + 叙事 + 深色继续按钮（流程节点，无遮罩关闭） */
+.sb-rs-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.sb-rs-seal { width: 44px; height: 44px; flex: none; display: flex; align-items: center; justify-content: center;
+  background: var(--primary); color: #fff; font-family: var(--font-content); font-size: 18px; font-weight: 700;
+  border-radius: 4px; transform: rotate(-4deg); box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.4); }
+.sb-rs-head h4 { font-family: var(--font-content); font-size: 15px; letter-spacing: 0.06em; margin: 1px 0 0; color: var(--ink, #2b2420); }
+.sb-rs-chip { font-size: 11px; padding: 3px 9px; border: none; font-weight: 600; }
+.sb-rs-chip.up { background: rgba(99, 153, 34, 0.16); color: #3b6d11; }
+.sb-rs-chip.down { background: rgba(226, 75, 74, 0.14); color: #a32d2d; }
+.sb-rs-scene { font-size: 12.5px; line-height: 1.7; color: var(--ink2, #463e37); margin: 8px 0 12px;
+  border-left: 3px solid var(--primary); padding-left: 10px;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.sb-result .cf-next { width: 100%; padding: 12px; font-size: 14px; background: var(--ink, #2b2420); color: #f6f1e6;
+  border: none; letter-spacing: 0.2em; cursor: pointer; }
+/* 态势抽屉：header「态势 ▾」把手唤起，常驻栏的完整替代 */
+.sb-drawer-mask { position: absolute; inset: 0; z-index: 14; background: rgba(32, 24, 16, 0.3); }
+.sb-drawer { position: absolute; left: 0; right: 0; bottom: 0; z-index: 15; background: var(--paper2, #faf7ef);
+  border-top: 2px solid var(--gold, #a86b1d); border-radius: 16px 16px 0 0;
+  padding: 14px 16px calc(14px + env(safe-area-inset-bottom)); max-height: 62vh; overflow-y: auto;
+  transform: translateY(105%); transition: transform 0.28s ease-out; }
+.sb-drawer.open { transform: translateY(0); }
+.sb-dw-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.sb-drawer .sb-barrow { margin-bottom: 8px; }
+.sb-drawer .sb-dw-cap { margin-top: 12px; }
+.sb-drawer .sb-scene { border-left: 3px solid var(--primary); padding: 6px 10px; font-size: 13px; line-height: 1.8; }
 .sat.sel circle { stroke-width: 2.6; stroke: var(--primary); fill: var(--gold, #a86b1d); }
 .sat.sel text { fill: #fff; }
 </style>
