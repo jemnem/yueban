@@ -57,6 +57,52 @@ def _draft_view(d: ContentDraft | dict | None) -> dict | None:
             "decided_at": (d.get("decided_at") if isinstance(d, dict) else d.decided_at)}
 
 
+def _lesson_row(lesson) -> dict:
+    """ORM / REST lesson 行 → 读端点统一视图（dict 形态、字段白名单）。
+
+    组装逻辑只写一份（_products_payload / _workbench_payload / _progress_payload），
+    行形态差异（lesson.get vs getattr）消化在此处——新增读端点字段时改这里与组装函数两处，
+    而不是每轨各改一遍。"""
+    raw = lesson if isinstance(lesson, dict) else {
+        c.name: getattr(lesson, c.name) for c in lesson.__table__.columns}
+    keys = ["id", "topic", "description", "is_published", "status", "acquisition_json"]
+    keys += [col for p in PRODUCTS for col in (*PRODUCT_FIELDS[p], REV_FIELDS[p])]
+    return {k: raw.get(k) for k in keys}
+
+
+def _task_row(t) -> dict:
+    """ORM / REST 工序行 → 统一 dict。"""
+    if isinstance(t, dict):
+        return {"stage": t.get("stage"), "status": t.get("status"),
+                "output_json": t.get("output_json"), "error": t.get("error") or ""}
+    return {"stage": t.stage, "status": t.status,
+            "output_json": t.output_json, "error": t.error or ""}
+
+
+def _products_payload(lesson_id: str, row: dict, pending: dict, latest: dict,
+                      analyses: list[dict], any_appr: bool) -> dict:
+    """审核面板组装（纯函数，两轨共用）：四产物状态徽标 + 正式/草稿内容 + 玩家侧 AI 观点。"""
+    items = []
+    for product in PRODUCTS:
+        status_col, json_col = PRODUCT_FIELDS[product]
+        status = row[status_col] or "draft"
+        item = {
+            "product": product,
+            "status": status,
+            "formal_json": row[json_col],
+            "approved": (row[status_col] or "") == "approved",
+            "draft": _draft_view(pending.get(product)),
+            "latest": _draft_view(latest.get(product)),
+        }
+        if product == "inquiry":
+            # 玩家端（InquiryView）展示的是逐篇审核通过的 AI 观点，不是立场/证据卡原料
+            item["player_view"] = {"analyses": analyses}
+        items.append(item)
+    return {"lesson_id": lesson_id, "topic": row["topic"],
+            "is_published": bool(row["is_published"]),
+            "any_approved": any_appr, "products": items}
+
+
 @router.get("/{lesson_id}/products")
 def review_products(lesson_id: str, response: Response = None) -> dict:
     """审核面板数据源：四产物状态徽标 + 正式版/草稿版内容（只读）。"""
@@ -67,70 +113,96 @@ def review_products(lesson_id: str, response: Response = None) -> dict:
         lesson = _get(lesson_id)
         if lesson is None:
             raise HTTPException(404, "课件不存在")
-        now_iso = utcnow().isoformat()
-        cb.heal_stale(lesson_id, (utcnow() - timedelta(minutes=15)).isoformat(), now_iso)
-        items = []
-        for product in PRODUCTS:
-            status_col, json_col = PRODUCT_FIELDS[product]
-            item = {
-                "product": product,
-                "status": lesson.get(status_col) or "draft",
-                "formal_json": lesson.get(json_col),
-                "approved": (lesson.get(status_col) or "") == "approved",
-                "draft": _draft_view(cb.pending_draft(lesson_id, product)),
-                "latest": _draft_view(cb.latest_draft(lesson_id, product)),
-            }
-            if product == "inquiry":
-                # 玩家端（InquiryView）展示的是逐篇审核通过的 AI 观点，不是立场/证据卡原料
-                cards = cb.approved_ai_cards(lesson_id)
-                item["player_view"] = {"analyses": [{
-                    "card_id": c["id"], "angle": c["stance"], "title": c["claim"],
-                    "content": (c.get("evidence_json") or {}).get("content", ""),
-                } for c in cards]}
-            items.append(item)
-        return {"lesson_id": lesson["id"], "topic": lesson["topic"],
-                "is_published": bool(lesson.get("is_published")),
-                "any_approved": any((lesson.get(c[0]) or "") == "approved" for c in cb.PRODUCT_COLS.values()),
-                "products": items}
+        cb.heal_stale(lesson_id, (utcnow() - timedelta(minutes=15)).isoformat(), utcnow().isoformat())
+        analyses = [{"card_id": c["id"], "angle": c["stance"], "title": c["claim"],
+                     "content": (c.get("evidence_json") or {}).get("content", "")}
+                    for c in cb.approved_ai_cards(lesson_id)]
+        return _products_payload(
+            lesson_id, _lesson_row(lesson),
+            pending={p: cb.pending_draft(lesson_id, p) for p in PRODUCTS},
+            latest={p: cb.latest_draft(lesson_id, p) for p in PRODUCTS},
+            analyses=analyses,
+            any_appr=any((lesson.get(c[0]) or "") == "approved"
+                         for c in cb.PRODUCT_COLS.values()))
     with SessionLocal() as s:
         lesson = _get_lesson(s, lesson_id)
         # 预约超时自愈：重生成预约（draft_json=None）超过 15 分钟未履约（管线失败未清理）→ 标记失败
-        stale = s.scalars(select(ContentDraft).where(
-            ContentDraft.lesson_id == lesson_id, ContentDraft.status == "pending_review",
-            ContentDraft.draft_json.is_(None),
-            ContentDraft.created_at < utcnow() - timedelta(minutes=15))).all()
-        for d in stale:
-            d.status = "rejected"
-            d.feedback_note = d.feedback_note or "生成超时失败"
-            d.decided_at = utcnow()
-        if stale:
-            s.commit()
-        items = []
-        for product in PRODUCTS:
-            status_col, json_col = PRODUCT_FIELDS[product]
-            with_formal = product == "inquiry"  # inquiry 正式包在 lesson.inquiry_json
-            item = {
-                "product": product,
-                "status": getattr(lesson, status_col) or "draft",
-                "formal_json": getattr(lesson, json_col),
-                "approved": (getattr(lesson, status_col) or "") == "approved",
-                "draft": _draft_view(pending_draft(s, lesson_id, product)),
-                "latest": _draft_view(latest_draft(s, lesson_id, product)),
-            }
-            if product == "inquiry":
-                # 玩家端（InquiryView）展示的是逐篇审核通过的 AI 观点，不是立场/证据卡原料
-                cards = s.scalars(select(InquiryCard).where(
-                    InquiryCard.lesson_id == lesson_id, InquiryCard.origin == "ai",
-                    InquiryCard.status == "approved").order_by(InquiryCard.created_at.desc())).all()
-                item["player_view"] = {"analyses": [{
-                    "card_id": c.id, "angle": c.stance, "title": c.claim,
-                    "content": (c.evidence_json or {}).get("content", ""),
-                } for c in cards]}
-            items.append(item)
-        return {"lesson_id": lesson.id, "topic": lesson.topic,
-                "is_published": lesson.is_published,
-                "any_approved": any_approved(lesson),
-                "products": items}
+        _heal_stale_reservations(s, lesson_id)
+        analyses = [{"card_id": c.id, "angle": c.stance, "title": c.claim,
+                     "content": (c.evidence_json or {}).get("content", "")}
+                    for c in s.scalars(select(InquiryCard).where(
+                        InquiryCard.lesson_id == lesson_id, InquiryCard.origin == "ai",
+                        InquiryCard.status == "approved").order_by(InquiryCard.created_at.desc())).all()]
+        return _products_payload(
+            lesson_id, _lesson_row(lesson),
+            pending={p: pending_draft(s, lesson_id, p) for p in PRODUCTS},
+            latest={p: latest_draft(s, lesson_id, p) for p in PRODUCTS},
+            analyses=analyses, any_appr=any_approved(lesson))
+
+
+def _workbench_payload(lesson_id: str, row: dict, pending: dict, n: int, chars: int,
+                       rev: str, fetched_at, acq_rows: list[dict],
+                       collecting_now: bool, facts: dict, busy: bool) -> dict:
+    """课件工作台组装（纯函数，两轨共用）：素材底座 + 四产物卡片 + 门禁可操作性。"""
+    sufficient = material_sufficient(n, chars)
+    report = row["acquisition_json"] or {}
+    coverage = report.get("coverage") or []
+    products = []
+    for product in PRODUCTS:
+        status = row[PRODUCT_FIELDS[product][0]] or "draft"
+        draft = pending.get(product)
+        approved = status == "approved"
+        can_generate, reason = _gate_product(product, status, n, chars, sufficient, draft)
+        products.append({
+            "product": product,
+            "status": status,
+            "approved": approved,
+            # 新版本草稿已就绪（已通过产物也能有在途新版，审核时替换正式内容）
+            "new_version_ready": bool(approved and draft is not None and _draft_json(draft) is not None),
+            "generating": status == "generating" or (draft is not None and _draft_json(draft) is None),
+            # 版本失配：通过时记录的素材版本 ≠ 当前版本
+            "stale": bool(approved and (row[REV_FIELDS[product]] or "")
+                          and row[REV_FIELDS[product]] != rev),
+            "approved_rev": row[REV_FIELDS[product]] or "",
+            "can_generate": can_generate,
+            "block_reason": reason,
+        })
+    return {
+        "lesson": {"id": lesson_id, "topic": row["topic"],
+                   "description": row["description"] or "",
+                   "is_published": bool(row["is_published"]),
+                   "status": row["status"]},
+        "materials": {
+            "count": n,
+            "total_chars": chars,
+            "sufficient": sufficient,
+            "rev": rev,
+            "min_sources": MIN_SOURCES,
+            "min_chars": MIN_CHARS,
+            "coverage_total": len(coverage),
+            "coverage_satisfied": sum(1 for c in coverage if c.get("verdict") == "satisfied"),
+            "coverage_degraded": bool(report.get("coverage_degraded")),
+            "dims_basic_missing": bool(report.get("dims_basic_missing")),
+            "degraded": bool(report.get("degraded")),
+            "acquired_at": fetched_at,
+            "has_report": bool(report),
+            "global_supplement": report.get("global_supplement"),
+            # 事实基座摘要：与素材摘要同卡展示（工作台不出现第二层可见结构）
+            "facts": facts,
+        },
+        "collection": {
+            "collecting": collecting_now,
+            # 事实抽取是独立工序：素材采集结束后仍可能单独重试
+            "facts_extracting": any(t["stage"] == 305 and t["status"] == "running"
+                                    for t in acq_rows),
+            "stages": [{"stage": t["stage"], "status": t["status"],
+                        "error": t["error"], "output": t["output_json"]} for t in acq_rows],
+        },
+        "busy": {"any_generating": busy},
+        "approved_count": sum(1 for p in products if p["approved"]),
+        "any_approved": any(p["approved"] for p in products),
+        "products": products,
+    }
 
 
 @router.get("/{lesson_id}/workbench")
@@ -147,150 +219,36 @@ def review_workbench(lesson_id: str, response: Response = None) -> dict:
         lesson = _get(lesson_id)
         if lesson is None:
             raise HTTPException(404, "课件不存在")
-        from datetime import timedelta as _td
-        cb.heal_stale(lesson_id, (utcnow() - _td(minutes=15)).isoformat(), utcnow().isoformat())
+        cb.heal_stale(lesson_id, (utcnow() - timedelta(minutes=15)).isoformat(), utcnow().isoformat())
         n, chars = cb.material_stats(lesson_id)
-        sufficient = material_sufficient(n, chars)
-        rev = cb.material_rev(lesson)
-        report = lesson.get("acquisition_json") or {}
-        coverage = report.get("coverage") or []
-        fetched_at = cb.latest_fetched_at(lesson_id)
-        acq_rows = cb.acq_stages(lesson_id)
-        collecting_now = cb.collecting(lesson_id)
-
-        products = []
-        for product in PRODUCTS:
-            status = lesson.get(PRODUCT_FIELDS[product][0]) or "draft"
-            draft = cb.pending_draft(lesson_id, product)
-            approved = status == "approved"
-            can_generate, reason = _gate_product(product, lesson, status, n, chars,
-                                                 sufficient, draft)
-            products.append({
-                "product": product,
-                "status": status,
-                "approved": approved,
-                # 新版本草稿已就绪（已通过产物也能有在途新版，审核时替换正式内容）
-                "new_version_ready": bool(approved and draft is not None and draft.get("draft_json") is not None),
-                "generating": status == "generating" or (draft is not None and draft.get("draft_json") is None),
-                # 版本失配：通过时记录的素材版本 ≠ 当前版本
-                "stale": bool(approved and (lesson.get(REV_FIELDS[product]) or "")
-                              and lesson.get(REV_FIELDS[product]) != rev),
-                "approved_rev": lesson.get(REV_FIELDS[product]) or "",
-                "can_generate": can_generate,
-                "block_reason": reason,
-            })
-
-        return {
-            "lesson": {"id": lesson["id"], "topic": lesson["topic"],
-                       "description": lesson.get("description") or "",
-                       "is_published": bool(lesson.get("is_published")),
-                       "status": lesson.get("status")},
-            "materials": {
-                "count": n,
-                "total_chars": chars,
-                "sufficient": sufficient,
-                "rev": rev,
-                "min_sources": MIN_SOURCES,
-                "min_chars": MIN_CHARS,
-                "coverage_total": len(coverage),
-                "coverage_satisfied": sum(1 for c in coverage if c.get("verdict") == "satisfied"),
-                "coverage_degraded": bool(report.get("coverage_degraded")),
-                "dims_basic_missing": bool(report.get("dims_basic_missing")),
-                "degraded": bool(report.get("degraded")),
-                "acquired_at": fetched_at,
-                "has_report": bool(report),
-                "global_supplement": report.get("global_supplement"),
-                # 事实基座摘要：与素材摘要同卡展示（工作台不出现第二层可见结构）
-                "facts": cb.facts_summary(lesson),
-            },
-            "collection": {
-                "collecting": collecting_now,
-                # 事实抽取是独立工序：素材采集结束后仍可能单独重试
-                "facts_extracting": any(t.get("stage") == 305 and t.get("status") == "running"
-                                        for t in acq_rows),
-                "stages": [{"stage": t.get("stage"), "status": t.get("status"),
-                            "error": t.get("error") or "", "output": t.get("output_json")}
-                           for t in acq_rows],
-            },
-            "busy": {"any_generating": any((lesson.get(c[0]) or "") == "generating"
-                                           for c in cb.PRODUCT_COLS.values())},
-            "approved_count": sum(1 for p in products if p["approved"]),
-            "any_approved": any(p["approved"] for p in products),
-            "products": products,
-        }
+        return _workbench_payload(
+            lesson_id, _lesson_row(lesson),
+            pending={p: cb.pending_draft(lesson_id, p) for p in PRODUCTS},
+            n=n, chars=chars, rev=cb.material_rev(lesson),
+            fetched_at=cb.latest_fetched_at(lesson_id),
+            acq_rows=[_task_row(t) for t in cb.acq_stages(lesson_id)],
+            collecting_now=cb.collecting(lesson_id),
+            facts=cb.facts_summary(lesson),
+            busy=any((lesson.get(c[0]) or "") == "generating"
+                     for c in cb.PRODUCT_COLS.values()))
     with SessionLocal() as s:
         lesson = _get_lesson(s, lesson_id)
         _heal_stale_reservations(s, lesson_id)
         n, chars = material_stats(lesson_id)
-        sufficient = material_sufficient(n, chars)
-        rev = material_rev(lesson_id)
-        report = lesson.acquisition_json or {}
-        coverage = report.get("coverage") or []
-        fetched_at = s.scalar(select(func.max(Source.fetched_at)).where(
-            Source.lesson_id == lesson_id, Source.excluded.is_(False)))
-        acq_stages = s.scalars(
+        acq_rows = [_task_row(t) for t in s.scalars(
             select(GenerationTask)
             .where(GenerationTask.lesson_id == lesson_id,
                    GenerationTask.stage.between(300, 399))
-            .order_by(GenerationTask.stage)).all()
-        collecting_now = collecting(lesson_id)
-
-        products = []
-        for product in PRODUCTS:
-            status = getattr(lesson, PRODUCT_FIELDS[product][0]) or "draft"
-            draft = pending_draft(s, lesson_id, product)
-            approved = status == "approved"
-            can_generate, reason = _gate_product(product, lesson, status, n, chars, sufficient, draft)
-            products.append({
-                "product": product,
-                "status": status,
-                "approved": approved,
-                # 新版本草稿已就绪（已通过产物也能有在途新版，审核时替换正式内容）
-                "new_version_ready": bool(approved and draft is not None and draft.draft_json is not None),
-                "generating": status == "generating" or (draft is not None and draft.draft_json is None),
-                # 版本失配：通过时记录的素材版本 ≠ 当前版本
-                "stale": bool(approved and (getattr(lesson, REV_FIELDS[product]) or "")
-                              and getattr(lesson, REV_FIELDS[product]) != rev),
-                "approved_rev": getattr(lesson, REV_FIELDS[product]) or "",
-                "can_generate": can_generate,
-                "block_reason": reason,
-            })
-
-        return {
-            "lesson": {"id": lesson.id, "topic": lesson.topic,
-                       "description": lesson.description or "",
-                       "is_published": bool(lesson.is_published),
-                       "status": lesson.status},
-            "materials": {
-                "count": n,
-                "total_chars": chars,
-                "sufficient": sufficient,
-                "rev": rev,
-                "min_sources": MIN_SOURCES,
-                "min_chars": MIN_CHARS,
-                "coverage_total": len(coverage),
-                "coverage_satisfied": sum(1 for c in coverage if c.get("verdict") == "satisfied"),
-                "coverage_degraded": bool(report.get("coverage_degraded")),
-                "dims_basic_missing": bool(report.get("dims_basic_missing")),
-                "degraded": bool(report.get("degraded")),
-                "acquired_at": fetched_at,
-                "has_report": bool(report),
-                "global_supplement": report.get("global_supplement"),
-                # 事实基座摘要：与素材摘要同卡展示（工作台不出现第二层可见结构）
-                "facts": facts_summary(lesson_id),
-            },
-            "collection": {
-                "collecting": collecting_now,
-                # 事实抽取是独立工序：素材采集结束后仍可能单独重试
-                "facts_extracting": any(t.stage == 305 and t.status == "running" for t in acq_stages),
-                "stages": [{"stage": t.stage, "status": t.status, "error": t.error,
-                            "output": t.output_json} for t in acq_stages],
-            },
-            "busy": {"any_generating": any_generating(lesson)},
-            "approved_count": sum(1 for p in products if p["approved"]),
-            "any_approved": any_approved(lesson),
-            "products": products,
-        }
+            .order_by(GenerationTask.stage)).all()]
+        return _workbench_payload(
+            lesson_id, _lesson_row(lesson),
+            pending={p: pending_draft(s, lesson_id, p) for p in PRODUCTS},
+            n=n, chars=chars, rev=material_rev(lesson_id),
+            fetched_at=s.scalar(select(func.max(Source.fetched_at)).where(
+                Source.lesson_id == lesson_id, Source.excluded.is_(False))),
+            acq_rows=acq_rows, collecting_now=collecting(lesson_id),
+            facts=facts_summary(lesson_id),
+            busy=any_generating(lesson))
 
 
 def _draft_json(d) -> dict | None:
@@ -298,10 +256,10 @@ def _draft_json(d) -> dict | None:
     return d.get("draft_json") if isinstance(d, dict) else d.draft_json
 
 
-def _gate_product(product: str, lesson, status: str, n: int, chars: int,
+def _gate_product(product: str, status: str, n: int, chars: int,
                   sufficient: bool, draft) -> tuple[bool, str]:
     """生成按钮的可操作性判定（与后端各生成端点的守卫同值域）。
-    lesson / draft 兼容 ORM 对象与 REST dict 两种形态。
+    draft 兼容 ORM 对象与 REST dict 两种形态。
 
     素材门槛 = 条数 ≥5 且 总摘录 ≥3000 字；全网补检后仍不足则四个产物都禁用。"""
     if status == "generating" or (draft is not None and _draft_json(draft) is None):
@@ -332,51 +290,19 @@ PROGRESS_STAGES: dict[str, list[tuple[int, str]]] = {
 }
 
 
-@router.get("/{lesson_id}/progress")
-def review_progress(lesson_id: str, product: str, response: Response = None) -> dict:
-    """产物生成进度：返回该产物的工序节点、状态与输出摘要（产物页轮询用）。"""
-    response.headers["Cache-Control"] = "no-store"
-    _require_product(product)
-    nodes = PROGRESS_STAGES[product]
+def _progress_payload(product: str, nodes: list[tuple[int, str]],
+                      task_rows: list[dict], has_content: bool) -> dict:
+    """产物生成进度组装（纯函数，两轨共用）。"""
     stages = [{"stage": n, "label": label, "status": "pending", "output": None, "error": ""}
               for n, label in nodes]
     by_stage = {x["stage"]: x for x in stages}
-    has_content = False
-    cb = _cb_review()
-    if cb is not None:
-        from ..storage_cb.lessons import get as _get
-        lesson = _get(lesson_id)
-        if lesson is None:
-            raise HTTPException(404, "课件不存在")
-        _, json_col = PRODUCT_FIELDS[product]
-        pending = cb.pending_draft(lesson_id, product)
-        has_content = lesson.get(json_col) is not None or (
-            pending is not None and pending.get("draft_json") is not None)
-        rows = cb.tasks_in(lesson_id, [n for n, _ in nodes])
-        for t in rows:
-            item = by_stage.get(t.get("stage"))
-            if item is None:
-                continue
-            item["status"] = t.get("status")
-            item["output"] = t.get("output_json")
-            item["error"] = t.get("error") or ""
-    else:
-        with SessionLocal() as s:
-            lesson = _get_lesson(s, lesson_id)
-            _, json_col = PRODUCT_FIELDS[product]
-            pending = pending_draft(s, lesson_id, product)
-            has_content = getattr(lesson, json_col) is not None or (
-                pending is not None and pending.draft_json is not None)
-            rows = s.scalars(select(GenerationTask).where(
-                GenerationTask.lesson_id == lesson_id,
-                GenerationTask.stage.in_([n for n, _ in nodes])).order_by(GenerationTask.stage)).all()
-            for t in rows:
-                item = by_stage.get(t.stage)
-                if item is None:
-                    continue
-                item["status"] = t.status
-                item["output"] = t.output_json
-                item["error"] = t.error or ""
+    for t in task_rows:
+        item = by_stage.get(t["stage"])
+        if item is None:
+            continue
+        item["status"] = t["status"]
+        item["output"] = t["output_json"]
+        item["error"] = t["error"]
     done = sum(1 for x in stages if x["status"] == "done")
     running = next((x for x in stages if x["status"] == "running"), None)
     failed = next((x for x in stages if x["status"] == "failed"), None)
@@ -390,6 +316,35 @@ def review_progress(lesson_id: str, product: str, response: Response = None) -> 
         "running": running is not None,
         "stages": stages,
     }
+
+
+@router.get("/{lesson_id}/progress")
+def review_progress(lesson_id: str, product: str, response: Response = None) -> dict:
+    """产物生成进度：返回该产物的工序节点、状态与输出摘要（产物页轮询用）。"""
+    response.headers["Cache-Control"] = "no-store"
+    _require_product(product)
+    nodes = PROGRESS_STAGES[product]
+    _, json_col = PRODUCT_FIELDS[product]
+    cb = _cb_review()
+    if cb is not None:
+        from ..storage_cb.lessons import get as _get
+        lesson = _get(lesson_id)
+        if lesson is None:
+            raise HTTPException(404, "课件不存在")
+        pending = cb.pending_draft(lesson_id, product)
+        has_content = _lesson_row(lesson)[json_col] is not None or (
+            pending is not None and _draft_json(pending) is not None)
+        task_rows = [_task_row(t) for t in cb.tasks_in(lesson_id, [n for n, _ in nodes])]
+    else:
+        with SessionLocal() as s:
+            lesson = _get_lesson(s, lesson_id)
+            pending = pending_draft(s, lesson_id, product)
+            has_content = _lesson_row(lesson)[json_col] is not None or (
+                pending is not None and _draft_json(pending) is not None)
+            task_rows = [_task_row(t) for t in s.scalars(select(GenerationTask).where(
+                GenerationTask.lesson_id == lesson_id,
+                GenerationTask.stage.in_([n for n, _ in nodes])).order_by(GenerationTask.stage)).all()]
+    return _progress_payload(product, nodes, task_rows, has_content)
 
 
 def _heal_stale_reservations(s, lesson_id: str) -> None:

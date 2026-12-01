@@ -4,7 +4,8 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'  // evictPlaces 亦随地理模式下线
 import { ElMessage } from 'element-plus'
 import { abandonSession, endSession, startSession, trackDecision } from './beacon'
-import { resolveTheme } from '../shared/theme-resolver.mjs'
+import { authorityLabel } from './ui-helpers'
+import { resolveTheme } from './theme-resolver'
 import themeDefault from './themes/default.json'
 import themeLateQing from './themes/late-qing.json'
 import themeTang from './themes/tang.json'
@@ -368,7 +369,7 @@ defineExpose({ state, view })
               <p v-if="o.basis" class="sb-basis-text">{{ o.basis }}</p>
               <div v-for="si in o.source_idx" :key="si" class="sb-src-line">
                 <span class="sb-src-name">{{ (sources || [])[si]?.title || `来源${si + 1}` }}</span>
-                <span class="sb-src-lv">权威{{ ['', '低', '中', '高', '超'][(sources || [])[si]?.authority_level] ?? '低' }}</span>
+                <span class="sb-src-lv">权威{{ authorityLabel((sources || [])[si]?.authority_level) }}</span>
                 <a class="sb-src-copy" @click.stop="copySrcLink(si)">复制链接</a>
               </div>
               <p v-if="!o.source_idx?.length" class="sb-basis-text">（本选项未挂素材出处）</p>

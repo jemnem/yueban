@@ -1,9 +1,7 @@
 """Prompt 模板化一致性：覆盖检查 + 可 format 检查 + 逐字节回归 + per-agent 模型映射。"""
-import string
 import sys
 from collections import defaultdict
 from pathlib import Path
-from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -34,7 +32,6 @@ def test_all_agents_have_template():
 def test_every_template_is_formattable():
     for a in AGENTS:
         tpl = loader.load(a)
-        fields = [f for _, f, _, _ in string.Formatter().parse(tpl) if f]
         assert tpl.format_map(defaultdict(lambda: "X")) is not None, f"{a} 不可 format"
 
 
@@ -44,14 +41,14 @@ def _old_fact_extract(open_mode: bool) -> str:
     era = course.get("era")
     era_line = f"\n- 时代范围 {era[0]}-{era[1]}：只抽取该范围内的史实，凡日期在范围外的内容（含当代新闻/展览/纪念报道）一律不得作为事实" if era else ""
     listing = "\n".join(f"[{i}] 权威{s['authority_level']} 《{s['title']}》：{s['excerpt'][:900]}" for i, s in enumerate(_SRC))
-    track_rule = (f"- 每条 <=90 字，只写事实不评价（禁止 因此/所以/这说明/可见/我们应该）\n"
-                  f"- 优先挑素材里最出人意料的具体细节：数字、天数、金额、人物关系、反常做法——不写教科书式概括\n"
-                  f"- 每条必须标注引用的素材序号（至少 1 个），track 一律填 zhihu_ext\n"
-                  f"- 素材之间互相矛盾的，取多数素材或权威更高素材的说法，不写存疑内容") if open_mode else \
-                 (f"- 每条 <=90 字，只写事实不评价（禁止 因此/所以/这说明/可见/我们应该）\n"
-                  f"- 优先挑素材里最出人意料的具体细节：数字、天数、金额、人物关系、反常做法——不写教科书式概括\n"
-                  f"- 每条必须标注引用的素材序号（至少 1 个）\n"
-                  f"- 与学习要点一致的标 textbook，纯知乎扩展且仅当所有引用素材权威等级>=3 才标 zhihu_ext")
+    track_rule = ("- 每条 <=90 字，只写事实不评价（禁止 因此/所以/这说明/可见/我们应该）\n"
+                  "- 优先挑素材里最出人意料的具体细节：数字、天数、金额、人物关系、反常做法——不写教科书式概括\n"
+                  "- 每条必须标注引用的素材序号（至少 1 个），track 一律填 zhihu_ext\n"
+                  "- 素材之间互相矛盾的，取多数素材或权威更高素材的说法，不写存疑内容") if open_mode else \
+                 ("- 每条 <=90 字，只写事实不评价（禁止 因此/所以/这说明/可见/我们应该）\n"
+                  "- 优先挑素材里最出人意料的具体细节：数字、天数、金额、人物关系、反常做法——不写教科书式概括\n"
+                  "- 每条必须标注引用的素材序号（至少 1 个）\n"
+                  "- 与学习要点一致的标 textbook，纯知乎扩展且仅当所有引用素材权威等级>=3 才标 zhihu_ext")
     # 有意变更基准（提案 lesson-dimensions-narrative：维度扩为 7 维、按维度分节要求；后放宽各维条数上限）
     return f"""课题《{course['name']}》学习要点：{outline}
 
@@ -80,14 +77,14 @@ def _new_fact_extract(open_mode: bool) -> str:
     era = course.get("era")
     era_line = f"\n- 时代范围 {era[0]}-{era[1]}：只抽取该范围内的史实，凡日期在范围外的内容（含当代新闻/展览/纪念报道）一律不得作为事实" if era else ""
     listing = "\n".join(f"[{i}] 权威{s['authority_level']} 《{s['title']}》：{s['excerpt'][:900]}" for i, s in enumerate(_SRC))
-    track_rule = (f"- 每条 <=90 字，只写事实不评价（禁止 因此/所以/这说明/可见/我们应该）\n"
-                  f"- 优先挑素材里最出人意料的具体细节：数字、天数、金额、人物关系、反常做法——不写教科书式概括\n"
-                  f"- 每条必须标注引用的素材序号（至少 1 个），track 一律填 zhihu_ext\n"
-                  f"- 素材之间互相矛盾的，取多数素材或权威更高素材的说法，不写存疑内容") if open_mode else \
-                 (f"- 每条 <=90 字，只写事实不评价（禁止 因此/所以/这说明/可见/我们应该）\n"
-                  f"- 优先挑素材里最出人意料的具体细节：数字、天数、金额、人物关系、反常做法——不写教科书式概括\n"
-                  f"- 每条必须标注引用的素材序号（至少 1 个）\n"
-                  f"- 与学习要点一致的标 textbook，纯知乎扩展且仅当所有引用素材权威等级>=3 才标 zhihu_ext")
+    track_rule = ("- 每条 <=90 字，只写事实不评价（禁止 因此/所以/这说明/可见/我们应该）\n"
+                  "- 优先挑素材里最出人意料的具体细节：数字、天数、金额、人物关系、反常做法——不写教科书式概括\n"
+                  "- 每条必须标注引用的素材序号（至少 1 个），track 一律填 zhihu_ext\n"
+                  "- 素材之间互相矛盾的，取多数素材或权威更高素材的说法，不写存疑内容") if open_mode else \
+                 ("- 每条 <=90 字，只写事实不评价（禁止 因此/所以/这说明/可见/我们应该）\n"
+                  "- 优先挑素材里最出人意料的具体细节：数字、天数、金额、人物关系、反常做法——不写教科书式概括\n"
+                  "- 每条必须标注引用的素材序号（至少 1 个）\n"
+                  "- 与学习要点一致的标 textbook，纯知乎扩展且仅当所有引用素材权威等级>=3 才标 zhihu_ext")
     return loader.load("fact_extract").format(
         topic=course["name"], outline=outline, listing=listing, era_line=era_line, track_rule=track_rule
     )
@@ -139,6 +136,8 @@ def test_per_agent_model_mapping(monkeypatch):
     captured = {}
 
     class FakeResp:
+        status_code = 200  # 新契约：chat 走状态码分派（429/5xx 可重试，其余 4xx 直接抛）
+
         def raise_for_status(self):
             pass
 

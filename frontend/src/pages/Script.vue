@@ -9,15 +9,14 @@ import { ElMessage } from 'element-plus'
 import { getLesson, getScript, listLessonSources, startScript } from '../api'
 import ProductReviewActions from '../components/ProductReviewActions.vue'
 import ProgressOverlay from '../renderer/ProgressOverlay.vue'
-import { actId, advance, branchText, settleEnding, type ScriptAct } from '../shared/engine'
-import { resolveTheme } from '../shared/theme-resolver.mjs'
-import themeDefault from '../shared/themes/default.json'
-import themeLateQing from '../shared/themes/late-qing.json'
-import themeTang from '../shared/themes/tang.json'
-import themeSong from '../shared/themes/song.json'
-import themeRepublic from '../shared/themes/republic.json'
+import {
+  actId, advance, branchText, settleEnding, resolveTheme,
+  themeDefault, themeLateQing, themeTang, themeSong, themeRepublic,
+  abandonSession, endSession, reportShare, startSession, trackDecision,
+  authorityLabel, copyToClipboard, usePolling,
+  type ScriptAct,
+} from '@xueban/shared'
 import { scriptReady } from '../pageState'
-import { abandonSession, endSession, reportShare, startSession, trackDecision } from '../shared/beacon'
 
 const route = useRoute()
 const router = useRouter()
@@ -28,7 +27,7 @@ const script = ref<any>(null)
 const stages = ref<{ stage: number; status: string; error: string }[]>([])
 const error = ref('')
 const sources = ref<any[]>([])
-let timer = 0
+const { start: startPoll, stop: stopPoll } = usePolling()
 const STAGE_NAMES = ['角色挖掘', '角色卡与幕次', '分支与结局', '适宜性审核', '落库']
 const steps = computed(() => STAGE_NAMES.map((label, i) => ({
   label,
@@ -65,24 +64,21 @@ async function openScript(id: string) {
 }
 
 function pollScript(id: string) {
-  window.clearInterval(timer)
-  timer = window.setInterval(async () => {
-    try {
-      const r = await getScript(id)
-      status.value = r.status
-      stages.value = r.stages || []
-      script.value = r.script
-      if (['ready', 'approved', 'pending_review'].includes(r.status) && r.script) {
-        window.clearInterval(timer)
-        try { sources.value = (await listLessonSources(id)).candidates } catch { /* 溯源信息缺失不阻塞 */ }
-        try { themeId.value = (await getLesson(id)).content?.theme || 'default' } catch { /* 主题缺省 */ }
-      }
-      if (r.status === 'failed') {
-        window.clearInterval(timer)
-        error.value = (r.stages || []).find((s: any) => s.status === 'failed')?.error || '生成失败'
-      }
-    } catch { /* 轮询容错，下次再取 */ }
-  }, 2000)
+  startPoll(async () => {
+    const r = await getScript(id)
+    status.value = r.status
+    stages.value = r.stages || []
+    script.value = r.script
+    if (['ready', 'approved', 'pending_review'].includes(r.status) && r.script) {
+      stopPoll()
+      try { sources.value = (await listLessonSources(id)).candidates } catch { /* 溯源信息缺失不阻塞 */ }
+      try { themeId.value = (await getLesson(id)).content?.theme || 'default' } catch { /* 主题缺省 */ }
+    }
+    if (r.status === 'failed') {
+      stopPoll()
+      error.value = (r.stages || []).find((s: any) => s.status === 'failed')?.error || '生成失败'
+    }
+  })
 }
 
 async function startGenerate() {
@@ -92,18 +88,14 @@ async function startGenerate() {
   pollScript(lessonId.value)
 }
 
-// ---------- 溯源徽标：复制素材链接（浏览器自行核验，参考 Create.vue copyLink） ----------
+// ---------- 溯源徽标：复制素材链接（浏览器自行核验） ----------
 async function copyLink(url: string) {
-  try { await navigator.clipboard.writeText(url) } catch {
-    const ta = document.createElement('textarea') // fallback: execCommand 需要一个选中态的输入元素
-    ta.value = url; document.body.appendChild(ta); ta.select()
-    document.execCommand('copy'); ta.remove()
-  }
+  await copyToClipboard(url)
   ElMessage.success('链接已复制，可在浏览器打开')
 }
 const srcOf = (si: number) => (sources.value || [])[si]
 const idxs = (v: any): number[] => v || []
-const authLabel = (n: number) => ['', '低', '中', '高', '超'][n] ?? '低'
+const authLabel = authorityLabel
 
 // ---------- 演练状态 ----------
 const play = reactive({
@@ -226,11 +218,7 @@ const inferCount = computed(() => play.path.filter((p) => actOfPath(p)?.choices[
 async function shareEnding() {
   shared.value = true
   reportShare(play.endingId)
-  try { await navigator.clipboard.writeText(location.href) } catch {
-    const ta = document.createElement('textarea') // fallback: execCommand 需要一个选中态的输入元素
-    ta.value = location.href; document.body.appendChild(ta); ta.select()
-    document.execCommand('copy'); ta.remove()
-  }
+  await copyToClipboard(location.href)
   ElMessage.success('链接已复制，快分享给同事体验吧')
 }
 
@@ -252,7 +240,7 @@ function guardAbandon() {
 const onUnload = () => guardAbandon()
 onBeforeRouteLeave(() => { guardAbandon(); return true })
 onMounted(() => window.addEventListener('beforeunload', onUnload))
-onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.removeEventListener('beforeunload', onUnload); window.clearInterval(timer); scriptReady.value = false })
+onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); window.removeEventListener('beforeunload', onUnload); scriptReady.value = false })
 
 function backToLesson() { router.push({ path: '/', query: { lesson: lessonId.value } }) }
 function openEditor() { router.push({ path: '/script-editor', query: { lesson: lessonId.value } }) }

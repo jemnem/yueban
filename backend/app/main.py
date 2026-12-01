@@ -1,4 +1,6 @@
 """FastAPI 入口：纯 API（无界面），启动清理（选项 A）"""
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import timedelta
 
 from fastapi import Depends, FastAPI
@@ -6,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import case, or_, select, text, update
 
 from .api.deps import require_admin
-from .config import BASE_DIR, settings
+from .config import settings
 from .db import SessionLocal  # init_db 供测试基座前台调用；服务启动迁移走 ctl.sh 的 alembic 步骤
 from .models import GenerationTask, Lesson, utcnow
 from .api.auth import router as auth_router
@@ -21,7 +23,36 @@ from .api.catalog import router as catalog_router
 from .api.play import router as play_router
 from .api.oauth import router as oauth_router
 
-app = FastAPI(title="知乎学伴 API", version="0.1.0")
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """启动校验与清理（原 on_event("startup")，FastAPI 已弃用该方式）。
+
+    校验失败抛 RuntimeError 阻止启动（fail-closed，与旧行为一致）；无 shutdown 资源需释放。
+    """
+    # 密钥校验对所有 driver 生效（settings_secret 参与 nonce/OAuth state 的 HMAC 签名，
+    # 空密钥时签名可离线伪造）——必须放在 driver 分支之前，任何轨都不可跳过
+    if not settings.admin_password_hash or not settings.admin_password_salt:
+        raise RuntimeError("ADMIN_PASSWORD_HASH/ADMIN_PASSWORD_SALT 未配置（backend/.env 设置后重启）")
+    if not settings.settings_secret:
+        raise RuntimeError("SETTINGS_SECRET 未配置（Fernet key，生成：python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\"）")
+    if settings.db_driver == "cloudbase":
+        if not settings.cloudbase_env_id or not settings.cloudbase_api_key:
+            raise RuntimeError(
+                "DB_DRIVER=cloudbase 需配置 CLOUDBASE_ENV_ID / CLOUDBASE_API_KEY"
+            )
+    else:
+        if not settings.database_url or settings.database_url.startswith("sqlite"):
+            raise RuntimeError(
+                "DATABASE_URL 未配置或仍指向 SQLite（模型已 JSONB 化，仅支持 PostgreSQL）。"
+                "前置：docker compose up -d db，并在 backend/.env 配置 postgresql+psycopg:// 连接串"
+            )
+        # schema 迁移已移出 uvicorn 生命周期（alembic 在 lifespan 中有死锁，且迁移本属部署步骤）：
+        # 由 ctl.sh 在 uvicorn 之前执行 `alembic upgrade head`；测试基座（conftest）前台调用 init_db。
+        cleanup_interrupted_tasks()
+    yield
+
+
+app = FastAPI(title="知乎学伴 API", version="0.1.0", lifespan=lifespan)
 # CORS：仅当 CORS_ORIGINS 非空时挂载。云托管走 HTTP 网关时网关自身会加 allow-origin，
 # 再叠加中间件的头会变成重复值（逗号拼接），浏览器直接拒绝（Failed to fetch）——
 # 因此云端 EnvParams 置空 CORS_ORIGINS，交给网关；本地 dev 保留默认 5173/5174。
@@ -64,28 +95,6 @@ def healthz() -> dict[str, str]:
         with SessionLocal() as s:
             s.execute(text("SELECT 1"))
     return {"status": "ok"}
-
-
-@app.on_event("startup")
-def startup() -> None:
-    if settings.db_driver == "cloudbase":
-        if not settings.cloudbase_env_id or not settings.cloudbase_api_key:
-            raise RuntimeError(
-                "DB_DRIVER=cloudbase 需配置 CLOUDBASE_ENV_ID / CLOUDBASE_API_KEY"
-            )
-        return
-    if not settings.database_url or settings.database_url.startswith("sqlite"):
-        raise RuntimeError(
-            "DATABASE_URL 未配置或仍指向 SQLite（模型已 JSONB 化，仅支持 PostgreSQL）。"
-            "前置：docker compose up -d db，并在 backend/.env 配置 postgresql+psycopg:// 连接串"
-        )
-    if not settings.admin_password_hash or not settings.admin_password_salt:
-        raise RuntimeError("ADMIN_PASSWORD_HASH/ADMIN_PASSWORD_SALT 未配置（backend/.env 设置后重启）")
-    if not settings.settings_secret:
-        raise RuntimeError("SETTINGS_SECRET 未配置（Fernet key，生成：python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\"）")
-    # schema 迁移已移出 uvicorn 生命周期（alembic 在 lifespan 中有死锁，且迁移本属部署步骤）：
-    # 由 ctl.sh 在 uvicorn 之前执行 `alembic upgrade head`；测试基座（conftest）前台调用 init_db。
-    cleanup_interrupted_tasks()
 
 
 def cleanup_interrupted_tasks() -> None:

@@ -11,10 +11,10 @@ import hashlib
 import json
 
 from ..agents import roles
+from ..constants import FACT_DIMS
 from . import store
+from .decisions import build_facts_summary
 from .materials import unexcluded_ids
-
-FACT_DIMS = ("时间", "地点", "人物", "事件", "起因", "经过", "结果")
 
 
 def _normalize(raw_dims: list, sources: list[dict]) -> list[dict]:
@@ -94,32 +94,12 @@ def run_extraction(lesson_id: str) -> dict:
 
 
 def facts_summary(lesson_id: str) -> dict:
-    """工作台摘要：7 维计数、核对数、缺口维度 + 完整事实（抽屉事实清单用）。"""
+    """工作台摘要：7 维计数、核对数、缺口维度 + 完整事实（抽屉事实清单用）。
+    聚合语义在 decisions.build_facts_summary（双轨共用），这里只负责取数。"""
     lesson = store.get_lesson(lesson_id)
     if lesson is None:
         return {"dims": [], "total": 0, "checked": 0, "gaps": list(FACT_DIMS),
                 "rev": "", "has_facts": False, "degraded": True, "error": "课件不存在"}
     live = set(unexcluded_ids(lesson_id))
-    by_dim = {d.get("dim"): d for d in (lesson.get("facts_json") or {}).get("dims") or []
-              if isinstance(d, dict)}
-    dims, gaps = [], []
-    total = checked = 0
-    for dim in FACT_DIMS:
-        rows = []
-        raw_facts = (by_dim.get(dim) or {}).get("facts") or []
-        for f in raw_facts:
-            text = str(f.get("text") or "").strip()
-            refs = [r for r in (f.get("refs") or []) if r in live]
-            # 不可溯源的事实不对外展示、不计入维度：它们仍保留在 facts_json 里供重抽/修复，
-            # 但不能让老师误以为这一维已有可用事实。
-            if not text or not refs:
-                continue
-            rows.append({"text": text, "track": f.get("track") or "", "refs": refs, "checked": True})
-        total += len(rows)
-        checked += len(rows)
-        if not rows:
-            gaps.append(dim)
-        dims.append({"dim": dim, "count": len(rows), "status": "ok" if rows else "missing",
-                     "facts": rows})
-    return {"dims": dims, "total": total, "checked": checked, "gaps": gaps,
-            "rev": lesson.get("facts_rev") or "", "has_facts": total > 0, "degraded": False}
+    return build_facts_summary((lesson.get("facts_json") or {}).get("dims") or [],
+                               live, lesson.get("facts_rev") or "")

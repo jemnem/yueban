@@ -172,14 +172,16 @@ def test_exclude_source_toggle_and_filtering():
 
     client = TestClient(app)
     with SessionLocal() as s:
-        l = Lesson(topic="剔除测试", status="draft", created_at="now", updated_at="now")
-        s.add(l); s.flush()
-        sid_rows = [Source(lesson_id=l.id, url=f"u{i}", author="a", title=f"t{i}", excerpt=f"e{i}",
+        lesson = Lesson(topic="剔除测试", status="draft", created_at="now", updated_at="now")
+        s.add(lesson)
+        s.flush()
+        sid_rows = [Source(lesson_id=lesson.id, url=f"u{i}", author="a", title=f"t{i}", excerpt=f"e{i}",
                            voteup=0, authority_level=4, content_hash=f"h{i}", fetched_at="now")
                     for i in range(3)]
-        for r in sid_rows: s.add(r)
+        for r in sid_rows:
+            s.add(r)
         s.commit()
-        lid, sids = l.id, [r.id for r in sid_rows]
+        lid, sids = lesson.id, [r.id for r in sid_rows]
 
     # 剔除第 1 条
     r = client.patch(f"/api/lessons/{lid}/sources/{sids[0]}/exclude", json={"excluded": True})
@@ -197,6 +199,7 @@ def test_exclude_source_toggle_and_filtering():
     assert r.status_code == 404
 
     with SessionLocal() as s:
-        for r2 in sid_rows: s.delete(r2)
+        for r2 in sid_rows:
+            s.delete(r2)
         s.delete(s.get(Lesson, lid))
         s.commit()

@@ -29,7 +29,7 @@ class Lesson(Base):
     )
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     topic: Mapped[str] = mapped_column(String(200))
-    status: Mapped[str] = mapped_column(String(20), default="draft")  # draft/generating/ready/failed
+    status: Mapped[str] = mapped_column(String(20), default="draft")  # 与上方 ck_lessons_status 值域一致：draft/generating/pending_review/approved/failed
     mode: Mapped[str] = mapped_column(String(20), default="textbook")  # textbook=教材锚点 / open=纯知乎课外拓展
     # 主题级描述（门户卡片/详情介绍用）：客观史实向，与任何单一产物（剧本杀/沙盘/探究）解耦；
     # 内容流水线 Stage 10 生成，管理后台可编辑
@@ -37,7 +37,7 @@ class Lesson(Base):
     content_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     # 沙盘演练（附属产物）：推演数据与史实内容严格分离
     sandbox_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
-    sandbox_status: Mapped[str] = mapped_column(String(20), default="")  # 空/generating/ready/failed
+    sandbox_status: Mapped[str] = mapped_column(String(20), default="")  # 值域与 script_status 一致：空/draft/generating/pending_review/approved/failed
     # 深度探究（附属产物）：立场分组证据卡包
     inquiry_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     inquiry_status: Mapped[str] = mapped_column(String(20), default="")  # 空/generating/ready/failed

@@ -10,7 +10,8 @@ from ..models import Lesson
 router = APIRouter(prefix="/api/catalog", tags=["catalog"])
 
 # ORM 对象与 REST dict 双形态读取（cloudbase 驱动下 catalog 行是 dict）
-_get = lambda obj, key: obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
+def _get(obj, key):
+    return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
 
 
 def _inquiry_card_counts(lesson_ids: list[str]) -> dict[str, int]:
@@ -55,7 +56,6 @@ def _pkg_card(lesson, analyses_count: dict[str, int]) -> dict:
     acts = script.get("acts") or []
     # 抉择数与时长按单角色剧情线（每角色一条专属线，取最长线）
     lines: dict[str, int] = {}
-    total_choices = 0
     infer = 0
     all_choices = 0
     for a in acts:

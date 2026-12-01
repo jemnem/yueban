@@ -299,10 +299,13 @@ export async function updateSetting(key: string, value: string | number | null) 
 
 // 连通性测试（系统配置页）：用生效配置（env 或 DB）发最小请求
 export interface TestResult { ok: boolean; message: string; latency_ms?: number }
-export const testLlmConfig = () =>
-  req('/api/settings/test/llm', { method: 'POST' }) as unknown as Promise<TestResult>
-export const testZhihuConfig = () =>
-  req('/api/settings/test/zhihu', { method: 'POST' }) as unknown as Promise<TestResult>
+async function runConfigTest(path: string): Promise<TestResult> {
+  const r = await req(path, { method: 'POST' })
+  if (!r.ok) throw new Error(await errDetail(r))
+  return r.json()
+}
+export const testLlmConfig = () => runConfigTest('/api/settings/test/llm')
+export const testZhihuConfig = () => runConfigTest('/api/settings/test/zhihu')
 
 // 分支画布（spec: add-script-branch-canvas）：整体回写（保存后回到 pending_review 重新过审）
 export async function saveScriptCanvas(lessonId: string, script: Record<string, unknown>, baseUpdatedAt?: string, baseVersion?: number | null) {

@@ -6,16 +6,15 @@ BackgroundTasks 执行；阶段 3/4/6 失败重试 1 次；审核闸门 fail clo
 
 数据访问统一走 pipeline.store（驱动无关：SQLA / CloudBase REST）。
 """
-from threading import Semaphore, Lock
+from threading import Lock
 
 from ..agents import roles
 from . import store
-from .checks import DIM_ORDER, audit_kg, build_lesson, check_authority, filter_by_era, is_low_authority_ext, language_check
+from .checks import DIM_ORDER, audit_kg, build_lesson, filter_by_era, is_low_authority_ext, language_check
 
 # 与 frontend/src/design-system/themes/ 的主题文件一一对应；新增主题时同步
 THEME_IDS = ["default", "late-qing", "republic", "song", "tang"]
 
-_running = Semaphore(3)
 _running_count = {"n": 0}
 _lock = Lock()
 

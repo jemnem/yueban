@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import LessonRenderer from '@shared/LessonRenderer.vue'
+import { LessonRenderer } from '@xueban/shared'
 import { getPlay } from '../api'
-import { trackVisit } from '@shared/beacon'
+import { trackVisit } from '@xueban/shared'
 
 const route = useRoute()
 const router = useRouter()

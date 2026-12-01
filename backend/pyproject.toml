@@ -1,0 +1,19 @@
+[project]
+name = "xueban-backend"
+version = "0.1.0"
+description = "学伴（xueban）后端：FastAPI 纯 API 服务"
+requires-python = ">=3.13"
+
+[tool.ruff]
+line-length = 110
+target-version = "py313"
+extend-exclude = ["alembic/versions", "scripts", ".venv"]
+
+[tool.ruff.lint]
+# 基础护栏：pyflakes（死导入/未定义名）+ 关键 pycodestyle 错误 + 未使用表达式
+select = ["F", "E7", "E9", "E501", "W6", "B905"]
+# E501 行宽由 formatter 层面管；先豁免现有长行，避免护栏上线即红
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -11,7 +11,6 @@ status 值域（正式列）：draft / generating / pending_review / approved / 
 """
 from sqlalchemy import select
 
-from ..db import SessionLocal
 from ..models import ContentDraft, Lesson, utcnow
 
 # 产物 → (status 列名, JSON 列名)

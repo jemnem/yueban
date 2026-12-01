@@ -2,7 +2,7 @@
 // 六屏课件渲染器（spec: rendering）——视觉基准：preview-four.html 样板（档案编辑部风）
 // 编辑预览/分享页/放映模式共用；只消费 theme token + lesson JSON
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { resolveTheme } from '../shared/theme-resolver.mjs'
+import { resolveTheme } from './theme-resolver'
 import FigureView from './FigureView.vue'
 import themeDefault from './themes/default.json'
 import themeLateQing from './themes/late-qing.json'

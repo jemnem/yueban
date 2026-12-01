@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 结局页（design D8）：结局卡 + 真实历史对照 + 行动钩子（进导读/再走一次/回卷宗） */
-import { computed, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getPlay } from '../api'
 import { takeLastEnding } from '../session'
@@ -20,10 +20,6 @@ onMounted(async () => {
   }
 })
 
-const realEnd = computed(() => {
-  // 真实结局：该角色 real=true 的结局文案（游玩页存了就用，否则从揭底折拿）
-  return info.value?.real ? info.value : null
-})
 const toGuide = () => router.push(`/lesson/${route.params.id}`)
 const again = () => router.push(`/play/${route.params.id}`)
 const toReplay = () => router.push(`/pkg/${route.params.id}`)

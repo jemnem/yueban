@@ -6,7 +6,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import pytest  # noqa: E402
 
 from script_fixtures import make_script  # noqa: E402
 
@@ -82,7 +81,7 @@ def _plan_mocks(monkeypatch, short_line=False, identical_lines=False, verdicts=N
         if identical_lines:  # c1 整条线复制 c0（含 title/选项）→ 差异化校验拒绝
             c0 = [a for a in acts if a["character_id"] == "c0"]
             c1 = [a for a in acts if a["character_id"] == "c1"]
-            for a0, a1 in zip(c0, c1):
+            for a0, a1 in zip(c0, c1, strict=False):
                 a1["title"], a1["scene"] = a0["title"], a0["scene"]
                 a1["choices"] = [dict(o) for o in a0["choices"]]
         return {"meta": {"title": "睢阳之围", "era_note": "", "intro": ""}, "characters": chars, "acts": acts}
@@ -235,7 +234,6 @@ def test_script_calibrate_never_hits_fail(monkeypatch):
 
 def test_dig_string_source_idx_normalized():
     """真实运行回归：LLM 回字符串 source_idx 不得崩溃（归一为 int 后进入判别）。"""
-    from app.pipeline import script_runner
     from app.pipeline.script_checks import audit_candidates
     cands = [
         {"name": "哥舒翰", "identity": "陇右节度使", "situation": "被迫出战",
@@ -258,7 +256,6 @@ def test_dig_string_source_idx_normalized():
     lc.chat_json = lambda *a, **k: {"verdicts": []}
     try:
         script_verify_figures.__globals__["chat_json"] = lc.chat_json
-        roles = script_verify_figures.__module__
         import app.agents.roles as R
         R.chat_json = lambda *a, **k: {"verdicts": []}
         out = R.script_verify_figures(cands, srcs)  # 不抛即过（verdicts 空按全否定，但构建成功）

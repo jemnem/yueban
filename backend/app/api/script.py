@@ -349,23 +349,24 @@ def draft_branch_act(lesson_id: str, body: DraftActBody):
             raise HTTPException(400, "intent 不能为空")
         sources = list_sources(lesson_id, excluded=False)  # 字段与 SQLA 投影一致
         topic = lesson.get("topic") or ""
-
-    with SessionLocal() as s:
-        lesson = _canvas_lesson(s, lesson_id)
-        script = lesson.script_json
-        acts = script.get("acts") or []
-        from_act = next((a for a in acts if kc.act_id(a) == body.from_act_id.strip()), None)
-        if not from_act:
-            raise HTTPException(404, "起点幕不存在")
-        character = next((c for c in script.get("characters") or []
-                          if c.get("id") == from_act.get("character_id")), None)
-        if not character:
-            raise HTTPException(400, "起点幕角色缺失")
-        intent = body.intent.strip()
-        if not intent:
-            raise HTTPException(400, "intent 不能为空")
-        sources = _lesson_sources(s, lesson_id)
-        topic = lesson.topic
+    else:
+        # 注意：cloudbase 轨 SessionLocal 是占位实现（会 raise），必须走 else 分支隔离
+        with SessionLocal() as s:
+            lesson = _canvas_lesson(s, lesson_id)
+            script = lesson.script_json
+            acts = script.get("acts") or []
+            from_act = next((a for a in acts if kc.act_id(a) == body.from_act_id.strip()), None)
+            if not from_act:
+                raise HTTPException(404, "起点幕不存在")
+            character = next((c for c in script.get("characters") or []
+                              if c.get("id") == from_act.get("character_id")), None)
+            if not character:
+                raise HTTPException(400, "起点幕角色缺失")
+            intent = body.intent.strip()
+            if not intent:
+                raise HTTPException(400, "intent 不能为空")
+            sources = _lesson_sources(s, lesson_id)
+            topic = lesson.topic
 
     try:
         draft = roles.script_draft_branch_act({"name": topic}, character, from_act,

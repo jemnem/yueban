@@ -189,8 +189,10 @@ def test_login_lockout_after_failures():
 
 
 def test_analyze_quota_counts_and_blocks():
-    """P0-2：带 user_key 的分析请求计数，超限 429（不触达 LLM——门禁在路由入口）"""
-    lid = _lesson(is_published=True)
+    """P0-2：带 user_key 的分析请求计数，超限 429（不触达 LLM——门禁在路由入口）。
+    新顺序：published → 完局 → 探究就绪 → 配额，故夹具需满足探究就绪。"""
+    lid = _lesson(is_published=True, inquiry_status="approved",
+                  inquiry_json={"cards": []})
     key = "quota-user"
     # 完局门槛先过（verified 行），否则 403 先于配额
     with SessionLocal() as s:
@@ -199,7 +201,6 @@ def test_analyze_quota_counts_and_blocks():
                           created_at=utcnow().isoformat()))
         s.commit()
     from app.api import play as play_mod
-    import app.api.play as pm
     try:
         # 压满当日配额（直接操纵计数器，避免真实调用 LLM 流）
         from app.db import SessionLocal as SL

@@ -11,11 +11,10 @@
 
 调用约定：返回值一律是 dict / list[dict] / 标量；写入函数不返回 ORM 对象。
 """
-import hashlib
 from datetime import datetime, timezone
 
 from ..config import settings
-from ..models import ContentDraft, GenerationTask, InquiryCard, Lesson, Source, uid, utcnow
+from ..models import GenerationTask, InquiryCard, Lesson, Source, uid, utcnow
 
 
 def _now_iso() -> str:
@@ -333,77 +332,50 @@ def submit_draft(lesson_id: str, product: str, draft_json: dict) -> bool:
     返回 True=入队/履约，False=互斥放弃（已有带内容的 pending_review 草稿）。
     **预约草稿履约**：由"approved 产物发起重生成"预先创建的空草稿（draft_json=NULL）
     此处直接填充——正式列与 approved 状态均不动（旧版保持对用户可见）。
-    对齐 product_gate.submit_draft 的 SQLA 语义；REST 顺序实现
+
+    语义单点：SQLA 轨直接委托 product_gate.submit_draft（互斥/履约/状态联动逻辑唯一来源）；
+    REST 轨按 decisions.decide_submit_draft 的同一决策表顺序实现
     （单 worker 约定下竞争窗口与 SQLA READ COMMITTED 等价）。
     """
     now = _now_iso()
     if is_cloudbase():
         from ..storage_cb import client
         from ..storage_cb.review import DRAFTS, PRODUCT_COLS, pending_draft
+        from .decisions import (ACTION_FULFILL, ACTION_INSERT, ACTION_REJECT,
+                                decide_submit_draft)
         lesson = get_lesson(lesson_id)
         if lesson is None:
             return False
         status_col = PRODUCT_COLS[product][0]
         cur_status = (lesson.get(status_col) or "")
         existing = pending_draft(lesson_id, product)
-        if existing is not None:
-            if existing.get("draft_json") is None:  # 预约草稿 → 履约填充
-                client.update(DRAFTS, filters={"id": "eq.%s" % existing["id"]},
-                              payload={"draft_json": draft_json, "created_at": now})
-                if cur_status != "approved":
-                    client.update("lessons", filters={"id": f"eq.{lesson_id}"},
-                                  payload={status_col: "pending_review", "updated_at": now})
-                return True
-            # 已有完整在途草稿 → 互斥；但状态必须落回 pending_review（防抢占后卡死 generating）
-            if cur_status not in ("approved", "pending_review"):
-                client.update("lessons", filters={"id": f"eq.{lesson_id}"},
-                              payload={status_col: "pending_review", "updated_at": now})
-            return False
-        client.insert(DRAFTS, [{"lesson_id": lesson_id, "product": product,
-                                "draft_json": draft_json, "status": "pending_review",
-                                "created_at": now}])
-        if cur_status != "approved":
+        action, set_pending = decide_submit_draft(
+            cur_status, existing is not None,
+            existing is not None and existing.get("draft_json") is None)
+
+        def _set_pending() -> None:
             client.update("lessons", filters={"id": f"eq.{lesson_id}"},
                           payload={status_col: "pending_review", "updated_at": now})
-        return True
+
+        if action == ACTION_FULFILL:
+            client.update(DRAFTS, filters={"id": "eq.%s" % existing["id"]},
+                          payload={"draft_json": draft_json, "created_at": now})
+        elif action == ACTION_INSERT:
+            client.insert(DRAFTS, [{"lesson_id": lesson_id, "product": product,
+                                    "draft_json": draft_json, "status": "pending_review",
+                                    "created_at": now}])
+        if set_pending:
+            _set_pending()
+        return action != ACTION_REJECT
     from ..db import SessionLocal
-    from sqlalchemy import select
-    from ..pipeline.product_gate import PRODUCT_FIELDS
+    from ..pipeline.product_gate import submit_draft as _gate_submit
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
         if lesson is None:
             return False
-        status_col = PRODUCT_FIELDS[product][0]
-        s.flush()
-        existing = s.scalar(select(ContentDraft).where(
-            ContentDraft.lesson_id == lesson_id,
-            ContentDraft.product == product,
-            ContentDraft.status == "pending_review",
-        ).order_by(ContentDraft.id.desc()).limit(1))
-        cur_status = (getattr(lesson, status_col) or "")
-
-        def _touch(status: str) -> None:
-            setattr(lesson, status_col, status)
-            lesson.updated_at = utcnow()
-
-        if existing is not None:
-            if existing.draft_json is None:  # 预约草稿 → 履约填充
-                existing.draft_json = draft_json
-                existing.created_at = utcnow()
-                if cur_status != "approved":
-                    _touch("pending_review")
-                s.commit()
-                return True
-            if cur_status not in ("approved", "pending_review"):
-                _touch("pending_review")
-            s.commit()
-            return False
-        s.add(ContentDraft(lesson_id=lesson_id, product=product, draft_json=draft_json,
-                           status="pending_review"))
-        if cur_status != "approved":
-            _touch("pending_review")
+        result = _gate_submit(s, lesson, product, draft_json)
         s.commit()
-        return True
+        return result is not None
 
 
 # ---------- 深度探究卡（inquiry_cards） ----------

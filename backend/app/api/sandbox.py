@@ -1,10 +1,11 @@
 """API：沙盘演练生成与查询（文档 12.1）"""
 from fastapi import APIRouter, BackgroundTasks, HTTPException
-from sqlalchemy import func, select, update
+from sqlalchemy import func, update
 
 from ..config import settings
+from ..constants import ESTIMATED_SECONDS_SANDBOX
 from ..db import SessionLocal
-from ..models import GenerationTask, Lesson
+from ..models import Lesson
 
 router = APIRouter(prefix="/api/lessons", tags=["sandbox"])
 
@@ -56,7 +57,7 @@ def generate_sandbox(lesson_id: str, background_tasks: BackgroundTasks):
             fail_sandbox(lesson_id, str(e))
 
     background_tasks.add_task(job)
-    return {"accepted": True, "estimated_seconds": 90}
+    return {"accepted": True, "estimated_seconds": ESTIMATED_SECONDS_SANDBOX}
 
 
 @router.get("/{lesson_id}/sandbox")

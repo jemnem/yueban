@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 产物页：查看全文 + 生成进度 + 重新生成（带高优先级指令）+ 通过/驳回 + 返回工作台
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import ReviewPanel from '../components/ReviewPanel.vue'
@@ -9,6 +9,7 @@ import {
   generate, generateInquiry, generateSandbox, getProductProgress, startScript,
 } from '../api'
 import type { ProductProgress } from '../api'
+import { usePolling } from '@xueban/shared'
 
 const route = useRoute()
 const router = useRouter()
@@ -24,7 +25,7 @@ const label = computed(() => LABELS[product.value] || product.value)
 const panel = ref<InstanceType<typeof ReviewPanel> | null>(null)
 const progress = ref<ProductProgress | null>(null)
 const starting = ref(false)
-let timer: ReturnType<typeof setInterval> | null = null
+const { start: startPoll } = usePolling()
 let wasRunning = false
 
 // 进度只在「生成中 / 生成失败」时展示；生成完成后内容本身就是结果，不再保留过程
@@ -99,9 +100,8 @@ onMounted(async () => {
   if (product.value === 'inquiry' && p && !p.has_content && !p.running && !p.failed && !started.value) {
     await startGenerate()
   }
-  timer = setInterval(refreshProgress, 2500)
+  startPoll(refreshProgress, 2500)
 })
-onBeforeUnmount(() => { if (timer) { clearInterval(timer); timer = null } })
 
 async function startGenerate() {
   if (starting.value) return

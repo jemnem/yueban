@@ -95,7 +95,7 @@ def test_timeouts_from_settings(monkeypatch):
     monkeypatch.setattr(settings, "llm_stream_timeout", 77)
 
     post_kwargs = []
-    fake_resp = type("R", (), {"raise_for_status": lambda self: None, "json": lambda self: {
+    fake_resp = type("R", (), {"status_code": 200, "raise_for_status": lambda self: None, "json": lambda self: {
         "choices": [{"message": {"content": "ok"}}], "usage": {}}})()
 
     def fake_post(url, **kwargs):

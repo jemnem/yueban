@@ -4,9 +4,10 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { generateInquiry, generateSandbox, getInquiry, getReviewProducts, getSandbox, listLessonSources } from '../api'
 import ProductReviewActions from '../components/ProductReviewActions.vue'
-import SandboxBoard from '../shared/SandboxBoard.vue'
+import { SandboxBoard } from '@xueban/shared'
 import ProgressOverlay from '../renderer/ProgressOverlay.vue'
 import { sandboxReady } from '../pageState'
+import { usePolling } from '@xueban/shared'
 
 const route = useRoute()
 const router = useRouter()
@@ -17,7 +18,7 @@ const sandboxStages = ref<{ stage: number; status: string; error: string }[]>([]
 const sandboxStatus = ref('draft')
 const sandboxError = ref('')
 const sandboxSources = ref<any[]>([])
-let sandboxTimer = 0
+const { start: startPoll, stop: stopPoll } = usePolling()
 const SANDBOX_STAGE_NAMES = ['决策点抽取', '分支推演', '分支复盘与审核', '落库']
 // 生成进度浮层：stage 101-104 映射为横向步进器（与创作页 ProgressOverlay 用法一致）
 const sandboxSteps = computed(() => SANDBOX_STAGE_NAMES.map((label, i) => ({
@@ -53,23 +54,20 @@ async function openSandbox(id: string) {
 }
 
 function pollSandbox(id: string) {
-  window.clearInterval(sandboxTimer)
-  sandboxTimer = window.setInterval(async () => {
-    try {
-      const r = await getSandbox(id)
-      sandboxStatus.value = r.status
-      sandboxStages.value = r.stages || []
-      if (['ready', 'approved', 'pending_review'].includes(r.status) && r.sandbox) {
-        window.clearInterval(sandboxTimer)
-        sandboxData.value = r.sandbox
-        try { sandboxSources.value = (await listLessonSources(id)).candidates } catch { /* 溯源信息缺失不阻塞 */ }
-      }
-      if (r.status === 'failed') {
-        window.clearInterval(sandboxTimer)
-        sandboxError.value = (r.stages || []).find((s: any) => s.status === 'failed')?.error || '生成失败'
-      }
-    } catch { /* 轮询容错，下次再取 */ }
-  }, 2000)
+  startPoll(async () => {
+    const r = await getSandbox(id)
+    sandboxStatus.value = r.status
+    sandboxStages.value = r.stages || []
+    if (['ready', 'approved', 'pending_review'].includes(r.status) && r.sandbox) {
+      stopPoll()
+      sandboxData.value = r.sandbox
+      try { sandboxSources.value = (await listLessonSources(id)).candidates } catch { /* 溯源信息缺失不阻塞 */ }
+    }
+    if (r.status === 'failed') {
+      stopPoll()
+      sandboxError.value = (r.stages || []).find((s: any) => s.status === 'failed')?.error || '生成失败'
+    }
+  })
 }
 
 async function startSandbox(id: string) {
@@ -101,7 +99,7 @@ onMounted(async () => {
 })
 
 watch(sandboxData, (v) => { sandboxReady.value = !!v }, { immediate: true })
-onBeforeUnmount(() => { window.clearInterval(sandboxTimer); sandboxReady.value = false })
+onBeforeUnmount(() => { sandboxReady.value = false })
 </script>
 
 <template>

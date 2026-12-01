@@ -59,13 +59,13 @@ def test_unknown_lesson_202_dropped():
 
 def test_decision_seq_too_long_202_dropped():
     # 101 条决策超上限 → pydantic 校验失败 → 202/422 都算丢弃，关键是绝不落库
-    r = _post(decision_seq=[{"act_no": 1, "choice_idx": 0, "dwell_ms": 1}] * 101)
+    _post(decision_seq=[{"act_no": 1, "choice_idx": 0, "dwell_ms": 1}] * 101)
     with SessionLocal() as s:
         assert s.query(PlaySession).count() == 0
 
 
 def test_extra_fields_and_long_strings_dropped():
-    r = _post(user_id="x" * 33, evil="boom")
+    _post(user_id="x" * 33, evil="boom")
     with SessionLocal() as s:
         assert s.query(PlaySession).count() == 0
 
@@ -213,3 +213,61 @@ def test_dashboard_filters():
     assert d["opening"] == 1
     d2 = client.get("/api/stats/dashboard", params={"channel": "micro"}, headers=h).json()
     assert d2["opening"] == 0 and d2["abandon_by_node"] == []
+
+
+def test_dashboard_sql_pushdown_parity():
+    """SQL 下推（SQLA 轨）与内存聚合（CloudBase 轨共用口径）逐字段一致——防两套算法分叉。
+
+    数据刻意覆盖：多课件多类型、script act_no 与 sandbox node_id 混合的弃坑分布、
+    分享/弃坑/完局组合、跨天趋势桶。"""
+    from datetime import datetime, timedelta, timezone as tz
+    from app.api.stats import _aggregate, _conds, _dashboard_sqla, _session_row
+
+    lid, lid2 = _lesson(), _lesson()
+    with SessionLocal() as s:
+        s.query(Lesson).filter(Lesson.id == lid2).update({"topic": "第二包"})
+        now = datetime.now(tz.utc)
+        yesterday = now - timedelta(days=1)
+        rows = [
+            # script 完局并分享：act 1/2 到达
+            PlaySession(id=uid(), lesson_id=lid, session_type="script", channel="web",
+                        user_id="u1", decision_seq=[{"act_no": 1, "choice_idx": 0, "dwell_ms": 100},
+                                                    {"act_no": 2, "choice_idx": 1, "dwell_ms": 200}],
+                        abandon_node="", ending_id="e1", share_clicked=True,
+                        dwell_total_ms=60000, verified=True, created_at=now),
+            # script 昨日弃坑在第 3 幕：act 1/3 到达
+            PlaySession(id=uid(), lesson_id=lid, session_type="script", channel="web",
+                        user_id="u2", decision_seq=[{"act_no": 1, "choice_idx": 0, "dwell_ms": 100},
+                                                    {"act_no": 3, "choice_idx": 0, "dwell_ms": 100}],
+                        abandon_node="3", ending_id="", share_clicked=False,
+                        dwell_total_ms=20000, verified=False, created_at=yesterday),
+            # sandbox 弃坑在 node n2（弃坑分布的 node_id 分支）
+            PlaySession(id=uid(), lesson_id=lid, session_type="sandbox", channel="micro",
+                        user_id="u3", decision_seq=[{"node_id": "n1", "opt_idx": 0, "dwell_ms": 50},
+                                                    {"node_id": "n2", "opt_idx": 1, "dwell_ms": 60}],
+                        abandon_node="n2", ending_id="", share_clicked=True,
+                        dwell_total_ms=110, verified=False, created_at=now),
+            # 导读/探究：进热度与趋势，不进率值
+            PlaySession(id=uid(), lesson_id=lid, session_type="inquiry", channel="web",
+                        user_id="u1", decision_seq=[], abandon_node="", ending_id="",
+                        share_clicked=False, dwell_total_ms=0, verified=False, created_at=now),
+            PlaySession(id=uid(), lesson_id=lid, session_type="guide", channel="web",
+                        user_id="u1", decision_seq=[], abandon_node="", ending_id="",
+                        share_clicked=False, dwell_total_ms=0, verified=False, created_at=now),
+            # 第二课件一局完局
+            PlaySession(id=uid(), lesson_id=lid2, session_type="script", channel="web",
+                        user_id="u4", decision_seq=[{"act_no": 1, "choice_idx": 0, "dwell_ms": 10}],
+                        abandon_node="", ending_id="e2", share_clicked=False,
+                        dwell_total_ms=9000, verified=False, created_at=now),
+        ]
+        s.add_all(rows)
+        s.commit()
+
+        day_start = now.date() - timedelta(days=13)
+        topics = {lid: "测试战役包", lid2: "第二包"}
+        for st, ch in (("", ""), ("script", ""), ("", "micro")):
+            sqla = _dashboard_sqla(s, "", st, ch, None, None, topics, day_start, 14)
+            mem_rows = [_session_row(r) for r in s.query(PlaySession).filter(
+                *_conds("", st, ch, None, None)).all()]
+            mem = _aggregate(mem_rows, topics, day_start, 14)
+            assert sqla == mem, (st, ch)

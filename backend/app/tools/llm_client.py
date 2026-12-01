@@ -1,7 +1,13 @@
-"""LLM 工具：OpenAI 兼容协议、JSON 模式、temperature 0.2、重试 2 次、用量记录
+"""LLM 工具：OpenAI 兼容协议、JSON 模式、temperature 0.2、用量记录
 配置走 config_store（DB 覆盖优先，回落 .env）→ 管理端改完即生效
+
+重试语义（chat）：仅对可重试错误（429/5xx/网络/超时）重试并指数退避；
+401/400 等 4xx 属配置或参数错误，重试无意义，直接抛。
+用量落库（_record）不参与重试：成功拿到回复后落库失败绝不能触发再次调用
+（否则重复生成、重复计费）。
 """
 import json
+import time
 from datetime import datetime, timezone
 
 import httpx
@@ -10,6 +16,8 @@ from ..config import settings
 from ..config_store import get_config
 from ..db import SessionLocal
 from ..models import LlmUsage
+
+_RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 
 def _record(agent: str, lesson_id: str, usage: dict) -> None:
     """LLM 用量落库（按 db_driver 分发；cloudbase 轨走 REST，漏分发会导致每次 LLM 调用必败）"""
@@ -37,30 +45,52 @@ def _model_for(agent: str) -> str:
     return models.get(agent) or get_config("llm_model")
 
 
+class _RetryableError(Exception):
+    """可重试的 LLM 调用失败（限流/服务端故障/网络），由 chat 统一退避重试。"""
+
+
+def _post_chat(agent: str, prompt: str, system: str) -> tuple[str, dict]:
+    """单次 LLM HTTP 调用，返回 (回复文本, usage)。
+    429/5xx 标记可重试；其余 4xx 直接抛 RuntimeError（配置/参数错误重试无意义）。"""
+    try:
+        resp = httpx.post(
+            f"{get_config('llm_base_url').rstrip('/')}/chat/completions",
+            headers={"Authorization": f"Bearer {get_config('llm_api_key')}"},
+            json={
+                "model": _model_for(agent),
+                "temperature": 0.2,
+                "response_format": {"type": "json_object"},
+                **({"thinking": {"type": get_config("llm_thinking")}} if get_config("llm_thinking") else {}),
+                "messages": ([{"role": "system", "content": system}] if system else [])
+                + [{"role": "user", "content": prompt}],
+            },
+            timeout=get_config("llm_timeout"),
+        )
+    except httpx.HTTPError as e:  # 网络/超时：可重试
+        raise _RetryableError(str(e)) from e
+    if resp.status_code in _RETRYABLE_STATUS:
+        raise _RetryableError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+    if resp.status_code >= 400:
+        raise RuntimeError(f"LLM HTTP {resp.status_code}: {resp.text[:200]}")
+    data = resp.json()
+    return data["choices"][0]["message"]["content"], data.get("usage", {})
+
+
 def chat(agent: str, prompt: str, lesson_id: str = "", system: str = "", retries: int = 2) -> str:
-    """返回助手回复文本；失败抛异常（由调用方决定降级）"""
-    last_err = None
-    for _ in range(retries + 1):
+    """返回助手回复文本；失败抛异常（由调用方决定降级）。
+    仅可重试错误（_RetryableError）参与重试，指数退避（1s/2s，封顶 8s）。"""
+    last_err: Exception | None = None
+    for attempt in range(retries + 1):
         try:
-            resp = httpx.post(
-                f"{get_config('llm_base_url').rstrip('/')}/chat/completions",
-                headers={"Authorization": f"Bearer {get_config('llm_api_key')}"},
-                json={
-                    "model": _model_for(agent),
-                    "temperature": 0.2,
-                    "response_format": {"type": "json_object"},
-                    **({"thinking": {"type": get_config("llm_thinking")}} if get_config("llm_thinking") else {}),
-                    "messages": ([{"role": "system", "content": system}] if system else [])
-                    + [{"role": "user", "content": prompt}],
-                },
-                timeout=get_config("llm_timeout"),
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            _record(agent, lesson_id, data.get("usage", {}))
-            return data["choices"][0]["message"]["content"]
-        except Exception as e:  # noqa: BLE001 网络/超时/限流统一重试
+            content, usage = _post_chat(agent, prompt, system)
+        except _RetryableError as e:
             last_err = e
+            if attempt < retries:
+                time.sleep(min(2 ** attempt, 8))
+            continue
+        # 用量落库必须在校验成功之后、且不在重试块内：落库失败不触发再次调用
+        _record(agent, lesson_id, usage)
+        return content
     raise RuntimeError(f"LLM 调用失败（{agent}）: {last_err}") from last_err
 
 
@@ -77,7 +107,7 @@ def chat_stream(agent: str, prompt: str, lesson_id: str = "", system: str = "", 
                 yielded = True
                 yield delta
             return
-        except Exception as e:  # noqa: BLE001 连接/HTTP 状态异常且未产出才重试
+        except Exception:  # noqa: BLE001 连接/HTTP 状态异常且未产出才重试
             if yielded or attempt:
                 raise
 

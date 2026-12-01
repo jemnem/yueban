@@ -11,7 +11,6 @@ DIM_ORDER = ["时间", "地点", "人物", "事件", "起因", "经过", "结果
 
 def filter_by_era(dims: list[dict], era: list[int] | None) -> tuple[list[dict], list[str]]:
     """确定性守卫：含时代范围外年份的事实直接剔除（提示词不可靠，代码可靠）"""
-    import re
 
     if not era:
         return dims, []

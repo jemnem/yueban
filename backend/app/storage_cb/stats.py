@@ -4,7 +4,7 @@
 （率值/趋势/弃坑分布）为纯 Python，REST 拉行后共用 api/stats._aggregate。
 """
 from . import client
-from .lessons import LESSONS, TASKS
+from .lessons import LESSONS
 
 SESSIONS = "play_sessions"
 

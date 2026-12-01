@@ -38,7 +38,8 @@ def exclude_flagged_candidates(cands: list[dict], feedback: str | None) -> tuple
     角色 id（如 c3）意见包含该字样即命中。"""
     if not feedback:
         return cands, []
-    core = lambda n: (n or "").strip().split("（")[0].split("(")[0].strip()
+    def core(n: str) -> str:
+        return (n or "").strip().split("（")[0].split("(")[0].strip()
     kept: list[dict] = []
     dropped_names: list[str] = []
     for c in cands:

@@ -4,7 +4,6 @@
 跨表原子操作（approve / reject）下沉 PG RPC（迁移 20261130111735）；
 读路径（草稿/工序/素材统计/事实摘要）走 REST + Python 派生计算。
 """
-import hashlib
 
 from . import client
 from .lessons import LESSONS, SOURCES, TASKS
@@ -82,7 +81,6 @@ def insert_reservation(lesson_id: str, product: str, note: str, now_iso: str) ->
 
 def approve(lesson_id: str, product: str, rev: str, now_iso: str) -> None:
     """草稿原子切换为正式内容（approve_product RPC）。业务错误映射 400。"""
-    from fastapi import HTTPException
     try:
         client.rpc("approve_product", {
             "p_lesson_id": lesson_id, "p_product": product,
@@ -94,7 +92,6 @@ def approve(lesson_id: str, product: str, rev: str, now_iso: str) -> None:
 def reject(lesson_id: str, product: str, note: str, now_iso: str) -> str:
     """草稿留档驳回（reject_product RPC）。返回 'generating'（未过审，置 generating）
     或 'reserved'（已过审，预约新草稿，旧版保持可见）。业务错误映射 400。"""
-    from fastapi import HTTPException
     try:
         return client.rpc("reject_product", {
             "p_lesson_id": lesson_id, "p_product": product,
@@ -133,11 +130,10 @@ def material_stats(lesson_id: str) -> tuple[int, int]:
 
 
 def material_rev(lesson: dict) -> str:
-    """素材版本号（对齐 pipeline/materials.material_rev 的 SHA1 前缀口径）。"""
-    ids = unexcluded_ids(lesson["id"])
-    facts = lesson.get("facts_rev") or ""
-    payload = ",".join(map(str, ids)) + (f"|{facts}" if facts else "")
-    return "v" + hashlib.sha1(payload.encode()).hexdigest()[:6]
+    """素材版本号（口径单点在 decisions.material_rev_of，双轨共用）。"""
+    from ..pipeline.decisions import material_rev_of
+
+    return material_rev_of(unexcluded_ids(lesson["id"]), lesson.get("facts_rev") or "")
 
 
 def collecting(lesson_id: str) -> bool:
@@ -177,32 +173,12 @@ def tasks_in(lesson_id: str, stages: list[int]) -> list[dict]:
 # ---------- 事实摘要（对齐 pipeline/facts.facts_summary） ----------
 
 def facts_summary(lesson: dict) -> dict:
-    from ..pipeline.facts import FACT_DIMS
+    """事实摘要（聚合语义单点在 decisions.build_facts_summary，双轨共用），这里只取数。"""
+    from ..pipeline.decisions import build_facts_summary
 
     live = set(unexcluded_ids(lesson["id"]))
-    by_dim = {d.get("dim"): d for d in (lesson.get("facts_json") or {}).get("dims") or []
-              if isinstance(d, dict)}
-    dims, gaps = [], []
-    total = checked = 0
-    for dim in FACT_DIMS:
-        rows = []
-        raw_facts = (by_dim.get(dim) or {}).get("facts") or []
-        for f in raw_facts:
-            text = str(f.get("text") or "").strip()
-            refs = [r for r in (f.get("refs") or []) if r in live]
-            if not text or not refs:  # 不可溯源的事实不对外展示（同 SQLA 口径）
-                continue
-            rows.append({"text": text, "track": f.get("track") or "",
-                         "refs": refs, "checked": True})
-        total += len(rows)
-        checked += len(rows)
-        if not rows:
-            gaps.append(dim)
-        dims.append({"dim": dim, "count": len(rows),
-                     "status": "ok" if rows else "missing", "facts": rows})
-    return {"dims": dims, "total": total, "checked": checked, "gaps": gaps,
-            "rev": lesson.get("facts_rev") or "", "has_facts": total > 0,
-            "degraded": False}
+    return build_facts_summary((lesson.get("facts_json") or {}).get("dims") or [],
+                               live, lesson.get("facts_rev") or "")
 
 
 # ---------- 深度探究玩家视图 ----------

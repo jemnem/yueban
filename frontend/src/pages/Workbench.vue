@@ -11,6 +11,7 @@ import {
   startAcquisition, startScript,
 } from '../api'
 import type { Workbench, WorkbenchProduct } from '../api'
+import { authorityLabel as authorityLabelShared } from '@xueban/shared'
 
 const route = useRoute()
 const router = useRouter()
@@ -184,7 +185,7 @@ const coverageOf = (id: string) => (acq.value?.coverage || []).find((c: any) => 
 const verdictOf = (id: string) => coverageOf(id)?.verdict || 'missing'
 const evidenceOf = (id: string) =>
   ((coverageOf(id)?.evidence || []) as number[]).map((sid) => candidates.value[sid]).filter(Boolean)
-const authorityLabel = (n: number) => ['', '低', '中', '高', '超'][n] ?? '低'
+const authorityLabel = authorityLabelShared
 
 async function onRecheck() {
   rechecking.value = true

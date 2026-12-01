@@ -145,8 +145,7 @@ def test_play_full_delivery_after_finish():
     lid = make_published()
     key = "anon-finished-uuid"
     with SessionLocal() as s:
-        # D4 防伪造批次：完局行必须 verified=True 才解锁——nonce 合法 + 服务端时长窗 + 决策覆盖
-        nonce = sign_nonce(lid, key, ts=int(time.time()) - 60)
+        # D4 防伪造批次：完局行必须 verified=True 才解锁——服务端时长窗 + 决策覆盖（无 nonce 也能过签验路径）
         s.add(PlaySession(id=uid(), lesson_id=lid, session_type="script", channel="web",
                           user_id=key, decision_seq=[{"act_no": 1, "choice_idx": 0, "dwell_ms": 5000},
                                                      {"act_no": 2, "choice_idx": 1, "dwell_ms": 6000}],
@@ -224,9 +223,11 @@ def test_play_404_for_missing_or_unpublished():
 
 
 def test_analyze_stream_quota_blocks_anonymous():
-    """P0-2：公开 SSE 无 user_key 直接 429（配额闸在 LLM 调用之前，无费用攻击面）"""
+    """P0-2：配额闸在 LLM 调用之前（无费用攻击面）。
+    新顺序下身份门禁（published 404 / 完局 403）先于配额——匿名请求在配额前即被拒，
+    第三方拿任意 user_key 也无法烧光配额。"""
     r = client.get("/api/play/x/inquiry/analyze/stream", params={"angle": "平民视角"})
-    assert r.status_code == 429
+    assert r.status_code == 404  # 课件不存在先短路，永远到不了 LLM
 
 
 # ---------- 3. 权益（数据期隐式免费 + 行优先） ----------

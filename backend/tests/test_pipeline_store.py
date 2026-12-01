@@ -121,7 +121,7 @@ def test_get_update_lesson_sqla():
 def test_sources_sqla():
     lid = _mk_lesson()
     i1 = _mk_source(lid)
-    i2 = _mk_source(lid, excluded=True, url="https://x/2")
+    _mk_source(lid, excluded=True, url="https://x/2")
     assert store.unexcluded_ids(lid) == [i1]
     assert [r["id"] for r in store.load_sources(lid)] == [i1]          # 默认只取未剔除
     assert len(store.load_sources(lid, excluded=None)) == 2            # excluded=None 全量

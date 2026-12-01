@@ -4,7 +4,6 @@
 本模块只做派生：版本号、条数、忙碌互斥判定——不写素材，也不改产物。
 数据访问驱动无关（SQLA / CloudBase REST 内部分发）。
 """
-import hashlib
 
 # 素材底座门槛：条数 + 内容量（站内不足会先走全网补检；补检后仍不足则禁用产物生成）
 MIN_SOURCES = 5
@@ -32,16 +31,15 @@ def unexcluded_ids(lesson_id: str) -> list[int]:
 def material_rev(lesson_id: str) -> str:
     """素材底座版本号：未剔除素材 id 集合 + 事实基座哈希（素材或事实变化都会变）。
 
-    事实是素材的派生数据：素材更新后重新抽取的事实若发生变化，同样意味着产物该重建。
+    哈希口径在 decisions.material_rev_of（双轨共用），这里只负责取数。
     """
     from . import store
+    from .decisions import material_rev_of
 
     ids = unexcluded_ids(lesson_id)
     lesson = store.get_lesson(lesson_id)
     facts = (lesson.get("facts_rev") if lesson else "") or ""
-    # 无事实基座时保持旧口径（兼容迁移前的已通过产物，避免一次性全员误判失配）
-    payload = ",".join(map(str, ids)) + (f"|{facts}" if facts else "")
-    return "v" + hashlib.sha1(payload.encode()).hexdigest()[:6]
+    return material_rev_of(ids, facts)
 
 
 def count_sources(lesson_id: str) -> int:

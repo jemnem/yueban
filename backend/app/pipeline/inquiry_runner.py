@@ -40,8 +40,9 @@ def save_deep_analysis(lesson_id: str, angle: str, title: str, content: str, *,
 
 
 def fail_inquiry(lesson_id: str, err: str) -> None:
-    """顶层兜底（API 后台任务调用）：任何未捕获异常都标记失败"""
-    store.fail_stage(lesson_id, 0, "inquiry", f"流水线异常: {err[:400]}")
+    """顶层兜底（API 后台任务调用）：任何未捕获异常都标记失败。
+    注意标 201 段（标 0 会与课件流水线 stage 0 撞唯一约束，且会覆盖主流程工序行状态）。"""
+    store.fail_stage(lesson_id, 201, "inquiry", f"流水线异常: {err[:400]}")
 
 
 def run_inquiry_pipeline(lesson_id: str, feedback: str = "", mode: str = "rewrite",

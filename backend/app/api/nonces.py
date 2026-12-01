@@ -11,9 +11,8 @@ import json
 import time
 
 from ..config import settings
+from ..constants import MIN_PLAY_SECONDS
 
-# 服务端时钟测量的最短游玩时长：低于此的 nonce 一律不算完局（真实玩家不可能 30s 内完局）
-MIN_PLAY_SECONDS = 30
 # nonce 最大有效期：跨天回放窗口封顶
 NONCE_TTL_SECONDS = 86400
 

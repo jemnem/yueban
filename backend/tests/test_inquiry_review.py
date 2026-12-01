@@ -10,7 +10,7 @@ from sqlalchemy import select  # noqa: E402
 
 from app.db import SessionLocal  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import InquiryCard, Lesson, PlaySession, uid, utcnow  # noqa: E402
+from app.models import InquiryCard, Lesson, PlaySession, utcnow  # noqa: E402
 from app.pipeline.inquiry_runner import save_deep_analysis  # noqa: E402
 
 client = TestClient(app)  # 不进上下文：conftest 全局放行 require_admin

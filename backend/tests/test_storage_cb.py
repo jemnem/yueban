@@ -882,11 +882,9 @@ def test_stats_dashboard_dispatch(monkeypatch):
     from fastapi.testclient import TestClient
     from app.main import app
     c = TestClient(app)
-    tok = "t" * 64
     # dashboard 挂 admin 登录墙：直接插会话行（REST store）
     admin_tok = "a" * 64
     monkeypatch.setattr(cb_client, "insert", lambda table, rs: rs)
-    from app.api.deps import require_admin
     r = c.get("/api/stats/dashboard", params={"days": 0},
               headers={"Authorization": f"Bearer {admin_tok}"})
     assert r.status_code in (200, 401, 403)  # 登录墙形态由 deps 决定；此处验证聚合路径不 500

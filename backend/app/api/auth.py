@@ -8,13 +8,13 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
 from ..config import settings
+from ..constants import ADMIN_SESSION_DAYS
 from ..db import SessionLocal
 from ..models import AdminSession, utcnow
 from .deps import bearer, require_admin
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
-SESSION_DAYS = 7
 # 登录爆破防护（P1 修复批次）：进程内滑动窗口失败计数（单 worker 部署约定，见 runner.py 并发上限同款限制）
 _LOGIN_MAX_FAILURES = 10  # 窗口内最大失败次数
 _LOGIN_WINDOW_SECONDS = 300  # 5 分钟窗口
@@ -56,7 +56,7 @@ def login(body: LoginBody) -> dict:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "用户名或密码错误")
     _login_failures.clear()
     now_dt = utcnow()
-    expires = now_dt + timedelta(days=SESSION_DAYS)
+    expires = now_dt + timedelta(days=ADMIN_SESSION_DAYS)
     token = secrets.token_hex(32)
     if settings.db_driver == "cloudbase":
         from ..storage_cb import sessions as cb_sessions

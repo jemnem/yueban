@@ -2,11 +2,13 @@
 from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import and_, case, func, select, text
 
 from .deps import require_admin
 from .nonces import verify_nonce_once
 from ..config import settings
+from ..constants import STATS_MIN_DWELL_MS
 from ..db import SessionLocal
 from ..models import Lesson, PlaySession, uid, utcnow
 
@@ -36,8 +38,7 @@ class SessionPayload(BaseModel):
     nonce: str = Field(default="", max_length=512)  # play_data 签发的完局凭据（script 完局行 verified 判定依据）
     dwell_total_ms: int = Field(default=0, ge=0, le=10**9)
 
-    class Config:
-        extra = "forbid"  # 多余字段直接拒 → 202 丢弃，不给探测信息
+    model_config = ConfigDict(extra="forbid")  # 多余字段直接拒 → 202 丢弃，不给探测信息
 
 
 def _clean_decision(seq: list[dict], session_type: str) -> list[dict]:
@@ -80,7 +81,7 @@ def post_session(p: SessionPayload):
             verified = (
                 verify_nonce_once(p.nonce, p.lesson_id, p.user_id[:32])
                 and len(seq_acts) >= 3
-                and p.dwell_total_ms >= 10_000
+                and p.dwell_total_ms >= STATS_MIN_DWELL_MS
             )
         cb.insert_session({
             "id": uid(),
@@ -127,7 +128,7 @@ def post_session(p: SessionPayload):
             verified = (
                 verify_nonce_once(p.nonce, p.lesson_id, p.user_id[:32])
                 and len(seq_acts) >= 3
-                and p.dwell_total_ms >= 10_000
+                and p.dwell_total_ms >= STATS_MIN_DWELL_MS
             )
         s.add(PlaySession(
             id=uid(),
@@ -246,6 +247,148 @@ def _aggregate(rows: list[dict], topic_map: dict[str, str], day_start, n_days: i
     }
 
 
+def _dashboard_sqla(s, lesson_id: str, session_type: str, channel: str,
+                    cutoff, cutoff_end, topic_map: dict[str, str],
+                    day_start, n_days: int) -> dict:
+    """看板聚合 SQL 下推（SQLA 轨）：聚合在 PG 内完成，返回行数与
+    「课件数×类型 / 天数 / 弃坑节点数」同阶，不再整表拉行。
+    口径与内存版 _aggregate（CloudBase 轨共用）逐项一致，由 parity 测试锁定：
+    - 完局 = 可玩类型（非 inquiry/guide）且 abandon_node 为空；率值/时长均排除导读与探究
+    - 日桶按 UTC 日期（timezone('UTC', created_at)，与 Python ca.date() 同口径）
+    - 弃坑到达节点 = decision_seq 展开后 coalesce(act_no, node_id)
+    """
+    playable = PlaySession.session_type.not_in(("inquiry", "guide"))
+    finished_c = and_(playable, PlaySession.abandon_node == "")
+
+    # 1) 主题热度：lesson × type 计数
+    agg: dict[str, dict[str, int]] = {}
+    for lid, st, n in s.execute(
+        select(PlaySession.lesson_id, PlaySession.session_type, func.count())
+        .where(*_conds(lesson_id, session_type, channel, cutoff, cutoff_end))
+        .group_by(PlaySession.lesson_id, PlaySession.session_type)
+    ).all():
+        agg.setdefault(lid, {"script": 0, "guide": 0, "sandbox": 0, "inquiry": 0})[st] = n
+    by_lesson = [
+        {
+            "lesson_id": lid,
+            "topic": topic_map.get(lid, "（已删除）"),
+            "script_opening": a["script"],
+            "guide_opening": a["guide"],
+            "sandbox_opening": a["sandbox"],
+            "inquiry_opening": a["inquiry"],
+            "opening": a["script"] + a["guide"] + a["sandbox"] + a["inquiry"],
+        }
+        for lid, a in agg.items() if lid in topic_map  # 孤儿访问（课件已删）不进排行
+    ]
+    by_lesson.sort(key=lambda x: -x["opening"])
+
+    # 2) 率值：单行 FILTER 聚合（AVG 忽略 NULL → case 把可玩外行置 NULL）
+    opening, finished, shared, avg_dwell = s.execute(
+        select(
+            func.count().filter(playable),
+            func.count().filter(finished_c),
+            func.count().filter(and_(finished_c, PlaySession.share_clicked.is_(True))),
+            func.coalesce(func.avg(case((playable, PlaySession.dwell_total_ms), else_=None)), 0.0),
+        ).where(*_conds(lesson_id, session_type, channel, cutoff, cutoff_end))
+    ).one()
+    opening, finished, shared = int(opening), int(finished), int(shared)
+    avg_dwell_ms = round(avg_dwell) if opening else 0
+
+    # 3) 日趋势（UTC 日期对齐 Python .date()；空桶补零与内存版一致）
+    day_key = func.to_char(func.timezone("UTC", PlaySession.created_at), "YYYY-MM-DD")
+    buckets: dict[str, dict[str, int]] = {
+        (day_start + timedelta(days=i)).isoformat(): {"opening": 0, "finished": 0}
+        for i in range(n_days)
+    }
+    for d, op, fin in s.execute(
+        select(day_key, func.count(), func.count().filter(finished_c))
+        .where(*_conds(lesson_id, session_type, channel, cutoff, cutoff_end))
+        .group_by(day_key)
+    ).all():
+        if d in buckets:
+            buckets[d] = {"opening": int(op), "finished": int(fin)}
+    daily = [{"date": k, **v} for k, v in buckets.items()]
+
+    # 4) 弃坑分布：jsonb_array_elements 展开到达节点；abandon_node 分组弃坑数
+    #    （表值函数展开 ORM 难表达，走 text SQL；过滤条件用绑定参数防注入）
+    tw, params = [], {}
+    if lesson_id:
+        tw.append("p.lesson_id = :lid")
+        params["lid"] = lesson_id
+    if session_type:
+        tw.append("p.session_type = :st")
+        params["st"] = session_type
+    if channel:
+        tw.append("p.channel = :ch")
+        params["ch"] = channel
+    if cutoff:
+        tw.append("p.created_at >= :c0")
+        params["c0"] = cutoff
+    if cutoff_end:
+        tw.append("p.created_at < :c1")
+        params["c1"] = cutoff_end
+    where_sql = " WHERE " + (" AND ".join(tw) if tw else "TRUE")
+    reached: dict[str, int] = {}
+    abandoned: dict[str, int] = {}
+    for node, rch, ab in s.execute(text(
+        f"""WITH reached AS (
+                SELECT COALESCE(e.d->>'act_no', e.d->>'node_id', '') AS node, COUNT(*) AS n
+                FROM play_sessions p
+                CROSS JOIN LATERAL jsonb_array_elements(p.decision_seq) AS e(d)
+                {where_sql} AND COALESCE(e.d->>'act_no', e.d->>'node_id', '') <> ''
+                GROUP BY 1
+            ), abandoned AS (
+                SELECT p.abandon_node AS node, COUNT(*) AS n
+                FROM play_sessions p
+                {where_sql} AND p.abandon_node <> ''
+                GROUP BY 1
+            )
+            SELECT COALESCE(r.node, a.node),
+                   COALESCE(r.n, 0),
+                   COALESCE(a.n, 0)
+            FROM reached r FULL JOIN abandoned a ON r.node = a.node"""
+    ), params):
+        reached[node], abandoned[node] = rch, ab
+    abandon_by_node = [
+        {
+            "node": node,
+            "reached": reached.get(node, 0) + abandoned.get(node, 0),  # 弃坑者也到达过该节点
+            "abandoned": abandoned.get(node, 0),
+            "rate": round(abandoned.get(node, 0) / max(reached.get(node, 0) + abandoned.get(node, 0), 1), 4),
+        }
+        for node in sorted(set(reached) | set(abandoned))
+    ]
+    abandon_by_node.sort(key=lambda n: (-n["abandoned"], n["node"]))  # 弃坑人数降序
+
+    return {
+        "by_lesson": by_lesson,
+        "opening": opening,
+        "finished": finished,
+        "completion_rate": round(finished / opening, 4) if opening else 0,
+        "share_rate": round(shared / finished, 4) if finished else 0,
+        "shared_count": shared,
+        "avg_dwell_ms": avg_dwell_ms,
+        "abandon_by_node": abandon_by_node,
+        "daily": daily,
+    }
+
+
+def _conds(lesson_id: str, session_type: str, channel: str, cutoff, cutoff_end) -> list:
+    """dashboard 各聚合查询共用的过滤条件（SQLA 表达式）。"""
+    out = []
+    if lesson_id:
+        out.append(PlaySession.lesson_id == lesson_id)
+    if session_type:
+        out.append(PlaySession.session_type == session_type)
+    if channel:
+        out.append(PlaySession.channel == channel)
+    if cutoff:
+        out.append(PlaySession.created_at >= cutoff)  # timestamptz 真实时间比较
+    if cutoff_end:
+        out.append(PlaySession.created_at < cutoff_end)
+    return out
+
+
 @router.get("/dashboard")
 def dashboard(
     _: None = Depends(require_admin),
@@ -271,30 +414,6 @@ def dashboard(
     else:
         cutoff = None if days == 0 else utcnow() - timedelta(days=days)
         cutoff_end = None
-    cb = _cb_stats()
-    if cb is not None:
-        rows = cb.dashboard_rows(lesson_id, session_type, channel,
-                                 cutoff.isoformat() if cutoff else None,
-                                 cutoff_end.isoformat() if cutoff_end else None)
-        topic_map = cb.lesson_topics({r["lesson_id"] for r in rows})
-    else:
-        with SessionLocal() as s:
-            q = s.query(PlaySession)
-            if lesson_id:
-                q = q.filter(PlaySession.lesson_id == lesson_id)
-            if session_type:
-                q = q.filter(PlaySession.session_type == session_type)
-            if channel:
-                q = q.filter(PlaySession.channel == channel)
-            if cutoff:
-                q = q.filter(PlaySession.created_at >= cutoff)  # timestamptz 真实时间比较
-            if cutoff_end:
-                q = q.filter(PlaySession.created_at < cutoff_end)
-            rows = [_session_row(r) for r in
-                    q.order_by(PlaySession.created_at.desc()).all()]
-            topic_map = {l.id: l.topic for l in
-                         s.query(Lesson).filter(Lesson.id.in_({r["lesson_id"] for r in rows} or {""}))}
-
     # 日粒度趋势窗口：自定义区间（≤31 天）按区间出桶，否则近 14 天（开局数含探究访问）
     day_start = (utcnow() - timedelta(days=13)).date()
     n_days = 14
@@ -305,4 +424,20 @@ def dashboard(
                 day_start, n_days = s_day, (e_day - s_day).days + 1
         except ValueError:
             pass  # 非法日期串忽略，回落近 14 天
-    return _aggregate([_session_row(r) for r in rows], topic_map, day_start, n_days)
+    cb = _cb_stats()
+    if cb is not None:
+        # CloudBase 轨无聚合端点：拉原始行走内存版 _aggregate。
+        # _session_row 必须经：REST 行 created_at 是 ISO 字符串，_aggregate 调 .date() 会崩。
+        rows = [_session_row(r) for r in
+                cb.dashboard_rows(lesson_id, session_type, channel,
+                                  cutoff.isoformat() if cutoff else None,
+                                  cutoff_end.isoformat() if cutoff_end else None)]
+        topic_map = cb.lesson_topics({r["lesson_id"] for r in rows})
+        return _aggregate(rows, topic_map, day_start, n_days)
+    with SessionLocal() as s:
+        topic_map = {ls.id: ls.topic for ls in s.query(Lesson).filter(
+            Lesson.id.in_(select(PlaySession.lesson_id)
+                          .where(*_conds(lesson_id, session_type, channel, cutoff, cutoff_end))
+                          .distinct()))}
+        return _dashboard_sqla(s, lesson_id, session_type, channel, cutoff, cutoff_end,
+                               topic_map, day_start, n_days)

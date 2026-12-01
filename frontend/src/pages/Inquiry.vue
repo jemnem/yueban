@@ -2,10 +2,10 @@
 // 深度探究页：/inquiry?lesson=<id>（逻辑自 App.vue 逐字搬移）
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import InquiryBoard from '../shared/InquiryBoard.vue'
+import InquiryBoard from '../components/InquiryBoard.vue'
 import ProductReviewActions from '../components/ProductReviewActions.vue'
 import { getReviewProducts } from '../api'
-import { trackVisit } from '../shared/beacon'
+import { trackVisit } from '@xueban/shared'
 
 const route = useRoute()
 const router = useRouter()

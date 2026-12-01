@@ -4,7 +4,6 @@
 """
 import json
 from datetime import datetime, timezone
-from pathlib import Path as _P
 
 from ..agents import roles
 from . import sandbox_checks as sc
@@ -19,8 +18,9 @@ def _now() -> datetime:
 
 
 def fail_sandbox(lesson_id: str, err: str) -> None:
-    """顶层兜底：流水线任何未捕获异常都标记失败（API 后台任务调用）"""
-    store.fail_stage(lesson_id, 0, "sandbox", f"流水线异常: {err[:400]}")
+    """顶层兜底：流水线任何未捕获异常都标记失败（API 后台任务调用）。
+    注意标 101 段（标 0 会与课件流水线 stage 0 撞唯一约束，且会覆盖主流程工序行状态）。"""
+    store.fail_stage(lesson_id, 101, "sandbox", f"流水线异常: {err[:400]}")
 
 
 def run_sandbox_pipeline(lesson_id: str, feedback: str = "", mode: str = "rewrite",

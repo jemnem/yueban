@@ -17,11 +17,11 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials
-from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from ..config import settings
 from ..config_store import get_config
+from ..constants import ADMIN_SESSION_DAYS
 from ..db import SessionLocal
 from ..models import AdminSession, UserIdentity, uid, utcnow
 from .deps import bearer, require_portal_user
@@ -120,7 +120,7 @@ def oauth_callback(code: str = "", authorization_code: str = "", state: str = ""
         # 绑定幂等（RPC ON CONFLICT DO NOTHING，唯一约束兜底并发双绑定）+ 签发门户会话
         cb_sessions.bind_identity(anon_uuid=anon_uuid, zhihu_user_id=zhihu_user_id, bound_at=now)
         cb_sessions.create_session(token=token, kind="portal", created_at=now,
-                                   expires_at=now + timedelta(days=7))
+                                   expires_at=now + timedelta(days=ADMIN_SESSION_DAYS))
     else:
         with SessionLocal() as s:
             # 绑定幂等（postgres-storage 规格）：PG 唯一约束兜底并发双绑定，冲突跳过
@@ -128,7 +128,7 @@ def oauth_callback(code: str = "", authorization_code: str = "", state: str = ""
                       .values(id=uid(), anon_uuid=anon_uuid, zhihu_user_id=zhihu_user_id, bound_at=now)
                       .on_conflict_do_nothing(index_elements=["anon_uuid", "zhihu_user_id"]))
             s.add(AdminSession(token=token, kind="portal", created_at=now,
-                               expires_at=now + timedelta(days=7)))
+                               expires_at=now + timedelta(days=ADMIN_SESSION_DAYS)))
             s.commit()
     # 302 回门户"我的"页：token 放 fragment（不进服务端日志/Referer）
     redirect_uri = get_config("zhihu_oauth_redirect_uri")

@@ -1,15 +1,9 @@
 import vue from '@vitejs/plugin-vue'
-import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 
-// 共享渲染层单一来源（design D1）：@shared → frontend/src/shared，不复制代码
-const sharedDir = fileURLToPath(new URL('../frontend/src/shared', import.meta.url))
-
+// 渲染共享层经 workspace 包 @xueban/shared 引用（pnpm-workspace.yaml），无 alias、无跨树源码引用
 export default defineConfig({
   plugins: [vue()],
-  resolve: {
-    alias: { '@shared': sharedDir },
-  },
   server: {
     port: 5174,
     proxy: { '/api': 'http://localhost:8001' },

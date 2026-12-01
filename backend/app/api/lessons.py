@@ -1,5 +1,4 @@
 """API：教案创建/查询/生成/进度/编辑（文档 12.1）"""
-import json
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException
@@ -8,6 +7,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from ..config import settings
 from ..config_store import get_config
+from ..constants import ESTIMATED_SECONDS_CONTENT
 from ..db import SessionLocal
 from ..models import Artifact, GenerationTask, InquiryCard, Lesson, LlmUsage, PlaySession, Source, utcnow
 from ..pipeline.runner import release, reset_stages, run_pipeline, try_acquire
@@ -516,7 +516,7 @@ def generate(lesson_id: str, background_tasks: BackgroundTasks, body: dict | Non
     # spec: product-review-gate——只允许 draft/failed 重新生成；
     # pending_review/approved 的重生成一律走审核操作条（避免抢占撞在途草稿后卡死 generating）
     st = lesson.get("status") or "draft"
-    if st in ("pending_review", "approved", "ready"):
+    if st in ("pending_review", "approved"):
         raise HTTPException(400, "导读已生成待审核或已通过——请从「课前导读」进入审核/重新生成")
     if settings.db_driver == "cloudbase":
         from ..storage_cb import client
@@ -546,7 +546,8 @@ def generate(lesson_id: str, background_tasks: BackgroundTasks, body: dict | Non
             release()
 
     background_tasks.add_task(job)
-    return {"accepted": True, "task_id": f"gen_{lesson_id}", "estimated_seconds": 120}
+    return {"accepted": True, "task_id": f"gen_{lesson_id}",
+            "estimated_seconds": ESTIMATED_SECONDS_CONTENT}
 
 
 @router.patch("/{lesson_id}/sections/{no}")

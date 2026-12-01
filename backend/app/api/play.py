@@ -341,7 +341,6 @@ def play_analyze_stream(lesson_id: str, angle: str, x_user_key: str = Header(def
     angle = (angle or "").strip()[:40]
     if not angle:
         raise HTTPException(400, "angle 不能为空")
-    _check_analyze_quota(x_user_key)
     if settings.db_driver == "cloudbase":
         lesson = _published_row_or_404(lesson_id)
         if not _user_finished(lesson_id, x_user_key):
@@ -359,6 +358,9 @@ def play_analyze_stream(lesson_id: str, angle: str, x_user_key: str = Header(def
                 raise HTTPException(400, "深度探究未就绪")
             cards = lesson.inquiry_json.get("cards", [])
             course_name = lesson.topic
+    # 扣配额必须在 published/完局/就绪校验之后：否则拿任意受害者 user_key 反复请求
+    # 即可在对方未解锁的课件上烧光其每日配额（配额攻击面）
+    _check_analyze_quota(x_user_key)
 
     def gen():
         try:
@@ -376,7 +378,7 @@ def play_analyze_stream(lesson_id: str, angle: str, x_user_key: str = Header(def
                         yield f"event: error\ndata: {_json.dumps({'message': f'内容未通过适宜性审核: {"; ".join(e.issues)[:200]}'}, ensure_ascii=False)}\n\n"
                         return
                     yield f"event: done\ndata: {_json.dumps({'card_id': card_id, 'title': payload['title']}, ensure_ascii=False)}\n\n"
-        except Exception as e:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             import logging
             logging.getLogger("play.analyze").exception("analyze stream 失败 lesson=%s angle=%s", lesson_id, angle)
             yield f"event: error\ndata: {_json.dumps({'message': '生成暂时不可用，请稍后再试'}, ensure_ascii=False)}\n\n"

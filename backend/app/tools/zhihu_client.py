@@ -16,7 +16,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from ..config_store import get_config
 from ..db import SessionLocal
-from ..models import QuotaCounter, Source
+from ..models import QuotaCounter
 
 
 class QuotaExceeded(Exception):
@@ -27,6 +27,7 @@ _QUOTA_KEY = "zhihu_search"
 
 
 def quota_left() -> int:
+    """剩余额度（只读，供状态展示/测试断言；扣减判断走 _consume_checked 的原子口径）"""
     from ..config import settings
     if settings.db_driver == "cloudbase":
         from ..storage_cb import client as cb_client
@@ -39,20 +40,37 @@ def quota_left() -> int:
         return max(0, get_config("zhihu_quota") - (used.count if used else 0))
 
 
-def _consume(n: int = 1) -> None:
-    """原子递增额度计数（cloudbase: quota_increment RPC；SQLA: upsert，多 worker 安全）"""
+def _increment(n: int = 1) -> int:
+    """原子自增+回读（cloudbase: quota_increment RPC；SQLA: upsert，多 worker 安全）"""
     from ..config import settings
     if settings.db_driver == "cloudbase":
         from ..storage_cb.quota import quota_increment
-        quota_increment(_QUOTA_KEY, n)
-        return
+        return quota_increment(_QUOTA_KEY, n)
     with SessionLocal() as s:
         s.execute(
             pg_insert(QuotaCounter)
             .values(key=_QUOTA_KEY, count=n)
             .on_conflict_do_update(index_elements=["key"], set_={"count": QuotaCounter.count + n})
         )
+        count = s.scalar(select(QuotaCounter.count).where(QuotaCounter.key == _QUOTA_KEY))
         s.commit()
+    return int(count or 0)
+
+
+def _consume(n: int = 1) -> None:
+    """无检查扣减（测试铺垫/内部复用）"""
+    _increment(n)
+
+
+def _consume_checked(n: int = 1) -> None:
+    """原子「先扣后查」配额扣减（与 play._check_analyze_quota 同口径，多 worker 一致）。
+
+    单语句自增+回读：并发请求各拿到唯一序号，超额者在发起外部调用前即被拒——
+    消除旧版「先查后扣」在并发下同时通过检查的超扣窗口。
+    代价是调用失败也会计入已扣额度（偏保守方向，安全侧取舍）。
+    """
+    if _increment(n) > get_config("zhihu_quota"):
+        raise QuotaExceeded("知乎 API 额度已用尽，请等待重置或调整 ZHIHU_QUOTA")
 
 
 def _norm_level(v) -> int:
@@ -168,8 +186,7 @@ def _norm_item(it: dict) -> dict:
 
 
 def _search_api(path: str, query: str, count: int) -> list[dict]:
-    if quota_left() <= 0:
-        raise QuotaExceeded("知乎 API 额度已用尽，请等待重置或调整 ZHIHU_QUOTA")
+    _consume_checked()  # 原子先扣后查：超额请求在调用外部 API 前即被拒
     resp = httpx.get(
         f"{get_config('zhihu_api_base_url').rstrip('/')}{path}",
         params={"Query": query, "Count": count},
@@ -181,7 +198,6 @@ def _search_api(path: str, query: str, count: int) -> list[dict]:
     )
     resp.raise_for_status()
     items = (resp.json().get("Data") or {}).get("Items") or []
-    _consume()
     return [_norm_item(it) for it in items]
 
 

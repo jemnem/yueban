@@ -3,9 +3,9 @@
  * 本页只负责取数、埋点会话与结局交接（session store + end 页）。 */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import ScriptPlayer from '@shared/ScriptPlayer.vue'
-import { abandonSession, endSession, startSession } from '@shared/beacon'
-import type { ScriptEnding } from '@shared/engine'
+import { ScriptPlayer } from '@xueban/shared'
+import { abandonSession, endSession, startSession } from '@xueban/shared'
+import type { ScriptEnding } from '@xueban/shared'
 import { getPlay } from '../api'
 import { setLastEnding } from '../session'
 

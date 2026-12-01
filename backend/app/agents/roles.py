@@ -99,14 +99,14 @@ def extract_facts(course: dict, sources: list[dict]) -> dict:
         f"[{i}] 权威{s['authority_level']} 《{s['title']}》：{s['excerpt'][:900]}"
         for i, s in enumerate(sources)
     )
-    track_rule = (f"- 每条 <=90 字，只写事实不评价（禁止 因此/所以/这说明/可见/我们应该）\n"
-                  f"- 优先挑素材里最出人意料的具体细节：数字、天数、金额、人物关系、反常做法——不写教科书式概括\n"
-                  f"- 每条必须标注引用的素材序号（至少 1 个），track 一律填 zhihu_ext\n"
-                  f"- 素材之间互相矛盾的，取多数素材或权威更高素材的说法，不写存疑内容") if open_mode else \
-                 (f"- 每条 <=90 字，只写事实不评价（禁止 因此/所以/这说明/可见/我们应该）\n"
-                  f"- 优先挑素材里最出人意料的具体细节：数字、天数、金额、人物关系、反常做法——不写教科书式概括\n"
-                  f"- 每条必须标注引用的素材序号（至少 1 个）\n"
-                  f"- 与学习要点一致的标 textbook，纯知乎扩展且仅当所有引用素材权威等级>=3 才标 zhihu_ext")
+    track_rule = ("- 每条 <=90 字，只写事实不评价（禁止 因此/所以/这说明/可见/我们应该）\n"
+                  "- 优先挑素材里最出人意料的具体细节：数字、天数、金额、人物关系、反常做法——不写教科书式概括\n"
+                  "- 每条必须标注引用的素材序号（至少 1 个），track 一律填 zhihu_ext\n"
+                  "- 素材之间互相矛盾的，取多数素材或权威更高素材的说法，不写存疑内容") if open_mode else \
+                 ("- 每条 <=90 字，只写事实不评价（禁止 因此/所以/这说明/可见/我们应该）\n"
+                  "- 优先挑素材里最出人意料的具体细节：数字、天数、金额、人物关系、反常做法——不写教科书式概括\n"
+                  "- 每条必须标注引用的素材序号（至少 1 个）\n"
+                  "- 与学习要点一致的标 textbook，纯知乎扩展且仅当所有引用素材权威等级>=3 才标 zhihu_ext")
     prompt = loader.load("fact_extract").format(
         topic=course["name"], outline=outline, listing=listing, era_line=era_line, track_rule=track_rule
     )

@@ -2,6 +2,8 @@
 // 深度探究 v2（用户指示：零填写，选角度 → AI 生成深度分析 → 持久化可切换）
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { generateInquiry, getInquiry, listLessonSources, req } from '../api'
+import { authorityLabel } from '@xueban/shared'
+import { usePolling } from '@xueban/shared'
 import { ElMessageBox } from 'element-plus'
 
 const props = defineProps<{ lessonId: string }>()
@@ -42,21 +44,18 @@ async function load() {
   if (r.status === 'generating') poll()
 }
 
-let timer = 0
+const { start: startPoll, stop: stopPoll } = usePolling()
 function poll() {
-  window.clearInterval(timer)
-  timer = window.setInterval(async () => {
-    try {
-      const r = await getInquiry(props.lessonId)
-      status.value = r.status
-      stages.value = r.stages || []
-      if (r.status === 'ready' && r.inquiry) { window.clearInterval(timer); pkg.value = r.inquiry; await loadAnalyses() }
-      if (r.status === 'failed') {
-        window.clearInterval(timer)
-        error.value = (r.stages || []).find((s: any) => s.status === 'failed')?.error || '生成失败'
-      }
-    } catch { /* 轮询容错 */ }
-  }, 2000)
+  startPoll(async () => {
+    const r = await getInquiry(props.lessonId)
+    status.value = r.status
+    stages.value = r.stages || []
+    if (r.status === 'ready' && r.inquiry) { stopPoll(); pkg.value = r.inquiry; await loadAnalyses() }
+    if (r.status === 'failed') {
+      stopPoll()
+      error.value = (r.stages || []).find((s: any) => s.status === 'failed')?.error || '生成失败'
+    }
+  })
 }
 
 async function start() {
@@ -119,7 +118,7 @@ async function generate() {
   overlay.value = false
 }
 
-const authLabel = (n: number) => ['', '低', '中', '高', '超'][n] ?? '低'
+const authLabel = authorityLabel
 // 正文按【小节】拆段渲染
 const sections = computed(() => (current.value?.content || '').split(/(?=【)/).filter((s: string) => s.trim()))
 

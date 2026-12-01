@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import SandboxBoard from '@shared/SandboxBoard.vue'
+import { SandboxBoard } from '@xueban/shared'
 import { getPlay } from '../api'
 
 const route = useRoute()

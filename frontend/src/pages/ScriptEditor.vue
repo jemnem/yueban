@@ -6,8 +6,10 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { actId, branchIssues, myActsOf, type ScriptAct, type ScriptChoice } from '../shared/engine'
+import { actId, branchIssues, myActsOf, type ScriptAct, type ScriptChoice } from '@xueban/shared'
 import { draftScriptAct, getScript, listLessonSources, reviewScript, saveScriptCanvas } from '../api'
+import { authorityLabel, copyToClipboard } from '@xueban/shared'
+import { usePolling } from '@xueban/shared'
 
 const route = useRoute()
 const router = useRouter()
@@ -21,7 +23,7 @@ const err = ref('')
 const dirty = ref(false)
 const saveError = ref<string[]>([])
 const saving = ref(false)
-let rerunTimer: ReturnType<typeof setInterval> | null = null
+const { start: startRerunPoll, stop: stopRerunPolling } = usePolling()
 
 const sources = ref<any[]>([])  // 引用抽查用：素材标题/权威/链接
 const chars = computed(() => script.value?.characters || [])
@@ -55,15 +57,11 @@ const setGoto = (o: ScriptChoice, v: string) => {
 // 引用抽查：复制素材链接（浏览器自行核验史料真实性——原审核页核心价值）
 async function copyLink(url: string) {
   if (!url) return
-  try { await navigator.clipboard.writeText(url) } catch {
-    const ta = document.createElement('textarea')
-    ta.value = url; document.body.appendChild(ta); ta.select()
-    document.execCommand('copy'); ta.remove()
-  }
+  await copyToClipboard(url)
   ElMessage.success('链接已复制，可在浏览器打开核验')
 }
 const srcOf = (si: number) => (sources.value || [])[si]
-const authLabel = (n: number) => ['', '低', '中', '高', '超'][n] ?? '低'
+const authLabel = authorityLabel
 
 // 去向下拉：同角色线内各幕 + 本角色结局池（教学剧本不需要跨线跳转，UI 不提供）
 const gotoOptions = (cid: string) => [
@@ -225,8 +223,8 @@ async function rerun() {
     const r = await reviewScript(lessonId.value, 'reject', value.trim())  // 统一走 api.ts（凭证注入 + 401 处理 + r.ok 检查）
     if (r.status !== 'generating') { ElMessage.error('打回失败：' + (r.detail || r.status)); rerunning.value = false; return }
     ElMessage.success('AI 重跑中…（完成后回到编辑器，通读后再发布）')
-    // 轮询到 pending_review/failed（重跑约 2 分钟）；定时器入 ref，卸载必清
-    rerunTimer = setInterval(async () => {
+    // 轮询到 pending_review/failed（重跑约 2 分钟）；usePolling 卸载自动清理
+    startRerunPoll(async () => {
       const d = await getScript(lessonId.value).catch(() => null)
       if (!d) return
       if (d.status === 'generating') return
@@ -239,9 +237,6 @@ async function rerun() {
     if (e?.message && e.message !== 'cancel') { ElMessage.error('打回失败：' + e.message) }  // reviewScript 抛错（含 401 踢回登录）
     /* 取消输入静默 */
   }
-}
-function stopRerunPolling() {
-  if (rerunTimer) { clearInterval(rerunTimer); rerunTimer = null }
 }
 
 // ---------- 加载 + 保存（D5）----------
@@ -287,7 +282,6 @@ const onUnload = (e: BeforeUnloadEvent) => {
 window.addEventListener('beforeunload', onUnload)
 onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', onUnload)
-  stopRerunPolling()
 })
 
 function back() { router.push({ path: '/script', query: { lesson: lessonId.value } }) }

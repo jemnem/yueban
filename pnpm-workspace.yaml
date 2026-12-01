@@ -1,0 +1,13 @@
+# pnpm workspace：渲染层共享代码为独立源码包（@xueban/shared），两端以 workspace 依赖引用，
+# 版本漂移受锁文件约束；此前 portal 经 vite alias 跨树引用 frontend 源码，属隐性耦合。
+packages:
+  - frontend
+  - portal
+  - packages/*
+
+# esbuild 安装脚本需要执行（下载平台二进制），pnpm 10+ 默认拦截需显式放行
+onlyBuiltDependencies:
+  - esbuild
+
+allowBuilds:
+  esbuild: set this to true or false

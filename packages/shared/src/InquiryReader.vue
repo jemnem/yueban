@@ -2,6 +2,7 @@
 // 深度探究 · 学生端阅读态（玩家端与管理端审核预览共用）：
 // 已生成分析的卡片墙 → 点开读全文。内容由调用方提供（门户按 card_id 拉取，审核页直接用 player_view）。
 import { computed, ref } from 'vue'
+import { authorityLabel } from './ui-helpers'
 
 const props = defineProps<{
   analyses: any[]
@@ -60,7 +61,7 @@ const sections = computed(() => (current.value?.content || '').split(/(?=【)/).
       <div class="ir-cited" v-if="(current?.cited_cards || []).length">
         <span class="ir-cap">引用证据卡</span>
         <span v-for="c in current.cited_cards" :key="c.idx" class="ir-chip">
-          №{{ (c.idx ?? 0) + 1 }} {{ c.title }} · 权威{{ ['', '低', '中', '高', '超'][c.authority_level] || '低' }}
+          №{{ (c.idx ?? 0) + 1 }} {{ c.title }} · 权威{{ authorityLabel(c.authority_level) }}
         </span>
       </div>
     </article>

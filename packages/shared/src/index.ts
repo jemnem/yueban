@@ -1,0 +1,17 @@
+// @xueban/shared 单一入口：领域引擎、埋点、主题、渲染层组件、共享 UI 工具。
+// 两端一律从包名导入，不得深链包内文件路径（保持内部结构可自由重构）。
+export * from './engine'
+export * from './beacon'
+export * from './ui-helpers'
+export { usePolling } from './usePolling'
+export { resolveTheme, loadThemes, applyTheme } from './theme-resolver'
+export { default as LessonRenderer } from './LessonRenderer.vue'
+export { default as ScriptPlayer } from './ScriptPlayer.vue'
+export { default as SandboxBoard } from './SandboxBoard.vue'
+export { default as InquiryReader } from './InquiryReader.vue'
+export { default as FigureView } from './FigureView.vue'
+export { default as themeDefault } from './themes/default.json'
+export { default as themeLateQing } from './themes/late-qing.json'
+export { default as themeTang } from './themes/tang.json'
+export { default as themeSong } from './themes/song.json'
+export { default as themeRepublic } from './themes/republic.json'

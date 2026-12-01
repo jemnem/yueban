@@ -133,7 +133,7 @@ def test_check_script_rejects_identical_lines():
     s = make_script()
     c1_acts = [a for a in s["acts"] if a["character_id"] == "c1"]
     c0_acts = [a for a in s["acts"] if a["character_id"] == "c0"]
-    for a0, a1 in zip(c0_acts, c1_acts):
+    for a0, a1 in zip(c0_acts, c1_acts, strict=False):
         a1["title"], a1["scene"] = a0["title"], a0["scene"]
         a1["choices"] = [dict(o) for o in a0["choices"]]
     assert any("剧情线完全相同" in i for i in kc.check_script(s, make_timeline(), 3))
@@ -309,7 +309,7 @@ def test_real_path_default_successor_skips_via_goto():
     ok, why = kc.check_real_path(s["acts"], s["endings"])
     # 50 + (-5)*2 = 40 → e02 real（未分支时也是 40，跳幕不改变两个幕的 deltas 和）
     assert ok, why
-    notes = kc.calibrate_to_real(s["acts"], s["endings"])
+    kc.calibrate_to_real(s["acts"], s["endings"])
     visited_ids = {kc.act_id(a) for a in kc._hist_walk(s["acts"], "c0")[0]}
     assert kc.act_id(_acts_of(s, "c0")[1]) not in visited_ids, "被 goto 跳过的幕不参与正史路径"
 

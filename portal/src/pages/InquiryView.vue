@@ -3,9 +3,9 @@
  * 生成（含视角选择/自定义）在管理后台完成，学生侧纯浏览（用户指示 2026-11-27）。 */
 import { onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import InquiryReader from '@shared/InquiryReader.vue'
+import { InquiryReader } from '@xueban/shared'
 import { getInquiryAnalyses, getInquiryCard } from '../api'
-import { trackVisit } from '@shared/beacon'
+import { trackVisit } from '@xueban/shared'
 
 const route = useRoute()
 const lessonId = route.params.id as string

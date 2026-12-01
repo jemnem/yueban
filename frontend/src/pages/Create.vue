@@ -6,8 +6,9 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import ProductReviewActions from '../components/ProductReviewActions.vue'
 import { createLesson, excludeSource, generate, getAcquisition, getReviewProducts, getLesson, getScript, listExcludedSources, listLessonSources, listLessons, recheckAcquisition, req, startAcquisition } from '../api'
-import LessonRenderer from '../shared/LessonRenderer.vue'
+import { LessonRenderer } from '@xueban/shared'
 import ProgressOverlay from '../renderer/ProgressOverlay.vue'
+import { authorityLabel, copyToClipboard } from '@xueban/shared'
 
 const route = useRoute()
 const router = useRouter()
@@ -231,20 +232,9 @@ const progressSteps = computed(() => PHASES.map(([label, ids]) => {
   const status = st.includes('failed') ? 'failed' : st.every((x) => x === 'done') ? 'done' : st.includes('running') ? 'running' : 'pending'
   return { label, status }
 }))
-const authorityLabel = (n: number) => ['', '低', '中', '高', '超'][n] ?? '低'
-
 // 复制知乎原文链接到剪贴板（不在应用内跳转，由用户自行在浏览器打开）
 async function copyLink(url: string) {
-  try {
-    await navigator.clipboard.writeText(url)
-  } catch {
-    const ta = document.createElement('textarea') // fallback: execCommand 需要一个选中态的输入元素
-    ta.value = url
-    document.body.appendChild(ta)
-    ta.select()
-    document.execCommand('copy')
-    ta.remove()
-  }
+  await copyToClipboard(url)
   ElMessage.success('链接已复制，可在浏览器打开')
 }
 

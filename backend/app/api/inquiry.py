@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select, update
 
 from ..config import settings
+from ..constants import ESTIMATED_SECONDS_INQUIRY
 from ..db import SessionLocal
 from ..models import GenerationTask, InquiryCard, Lesson, Source, uid
 from .lessons import now
@@ -75,7 +76,7 @@ def generate_inquiry(lesson_id: str, background_tasks: BackgroundTasks):
             fail_inquiry(lesson_id, str(e))
 
     background_tasks.add_task(job)
-    return {"accepted": True, "estimated_seconds": 45}
+    return {"accepted": True, "estimated_seconds": ESTIMATED_SECONDS_INQUIRY}
 
 
 @router.get("/{lesson_id}/inquiry")

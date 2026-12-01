@@ -5,9 +5,9 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { approveProduct, getReviewProducts, patchPublish, regenerateProduct, rejectProduct, restoreProduct, withdrawProduct } from '../api'
-import LessonRenderer from '../shared/LessonRenderer.vue'
-import SandboxBoard from '../shared/SandboxBoard.vue'
-import ScriptPlayer from '../shared/ScriptPlayer.vue'
+import { LessonRenderer } from '@xueban/shared'
+import { SandboxBoard } from '@xueban/shared'
+import { ScriptPlayer } from '@xueban/shared'
 import InquiryStudio from './InquiryStudio.vue'
 
 const props = defineProps<{ lessonId: string; product?: string }>()
