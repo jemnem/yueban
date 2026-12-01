@@ -2,6 +2,7 @@
 // 两端一律从包名导入，不得深链包内文件路径（保持内部结构可自由重构）。
 export * from './engine'
 export * from './beacon'
+export * from './dynasty'
 export * from './ui-helpers'
 export { usePolling } from './usePolling'
 export { resolveTheme, loadThemes, applyTheme } from './theme-resolver'

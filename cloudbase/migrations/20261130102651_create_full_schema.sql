@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS lessons (
     status          VARCHAR(20)  NOT NULL DEFAULT 'draft',  -- draft/generating/pending_review/approved/failed
     mode            VARCHAR(20)  NOT NULL DEFAULT 'textbook',  -- textbook/open
     description     TEXT         NULL,      -- 主题级描述（门户卡片/详情）
+    dynasty         VARCHAR(16)  NOT NULL DEFAULT '',  -- 门户朝代归类枚举（app/dynasty.py），空=未人工归类
     content_json    JSONB        NULL,      -- 课前导读
     sandbox_json    JSONB        NULL,      -- 沙盘演练产物
     sandbox_status  VARCHAR(20)  NOT NULL DEFAULT '',

@@ -34,6 +34,8 @@ class Lesson(Base):
     # 主题级描述（门户卡片/详情介绍用）：客观史实向，与任何单一产物（剧本杀/沙盘/探究）解耦；
     # 内容流水线 Stage 10 生成，管理后台可编辑
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 门户朝代归类（枚举见 app/dynasty.py）：管理后台下拉选定；为空时 catalog 按关键词兜底归类
+    dynasty: Mapped[str] = mapped_column(String(16), default="")
     content_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     # 沙盘演练（附属产物）：推演数据与史实内容严格分离
     sandbox_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)

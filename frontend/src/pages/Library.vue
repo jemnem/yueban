@@ -6,6 +6,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { deleteLesson, listLessons, patchLesson, patchPublish } from '../api'
+import { DYNASTIES, dynastyLabel } from '@xueban/shared'
 
 const route = useRoute()
 const router = useRouter()
@@ -70,21 +71,23 @@ const approvedCount = (l: any) =>
   typeof l.approved_count === 'number' ? l.approved_count
     : P_DOTS.filter(([, f]) => (l[f] || '') === 'approved').length
 
-// 编辑课件：名称 + 描述一次保存
+// 编辑课件：名称 + 描述 + 朝代归类一次保存
 const editOpen = ref(false)
 const editId = ref('')
 const editTopic = ref('')
 const editDesc = ref('')
-function onEdit(l: { id: string; topic: string; description?: string }) {
+const editDynasty = ref('')
+function onEdit(l: { id: string; topic: string; description?: string; dynasty?: string }) {
   editId.value = l.id
   editTopic.value = l.topic
   editDesc.value = l.description || ''
+  editDynasty.value = l.dynasty || ''
   editOpen.value = true
 }
 async function saveEdit() {
   if (!editTopic.value.trim()) { ElMessage.warning('课题名不能为空'); return }
   try {
-    await patchLesson(editId.value, { topic: editTopic.value.trim(), description: editDesc.value.trim() })
+    await patchLesson(editId.value, { topic: editTopic.value.trim(), description: editDesc.value.trim(), dynasty: editDynasty.value })
     editOpen.value = false
     await loadLibrary()
     libMsg.value = '已保存'
@@ -148,6 +151,7 @@ watch(() => route.query.q, (q) => { if (route.path === '/lessons') libFilter.val
           <tr v-for="l in pagedLessons" :key="l.id" :data-status="l.status">
             <td class="lib-main">
               <span class="lib-topic" @click="openWorkbench(l.id)">{{ l.topic }}</span>
+              <span v-if="l.dynasty" class="lib-dynasty">{{ dynastyLabel(l.dynasty) }}</span>
               <span class="lib-desc-text" :class="{ empty: !l.description }" :title="l.description || ''">
                 {{ l.description || '未填写描述' }}
               </span>
@@ -182,11 +186,17 @@ watch(() => route.query.q, (q) => { if (route.path === '/lessons') libFilter.val
           :total="filteredLessons.length" layout="total, sizes, prev, pager, next" background />
       </div>
 
-      <!-- 编辑课件：名称 + 描述一次保存 -->
+      <!-- 编辑课件：名称 + 描述 + 朝代归类一次保存 -->
       <el-dialog v-model="editOpen" title="编辑课件" width="480px">
         <el-input v-model="editTopic" placeholder="课题名" />
         <el-input v-model="editDesc" type="textarea" :rows="3" maxlength="300" show-word-limit
           placeholder="主题描述（门户卡片与详情页的介绍文字，留空清除）" style="margin-top: 10px" />
+        <el-select v-model="editDynasty" placeholder="自动归类" clearable style="margin-top: 10px; width: 100%">
+          <template #header>
+            <span style="font-size: 12px; color: var(--ink3)">所属朝代（门户筛选轴；不选则按时代信息自动归类）</span>
+          </template>
+          <el-option v-for="d in DYNASTIES" :key="d.id" :label="`${d.group} · ${d.label}`" :value="d.id" />
+        </el-select>
         <template #footer>
           <el-button @click="editOpen = false">取消</el-button>
           <el-button type="primary" @click="saveEdit">保存</el-button>

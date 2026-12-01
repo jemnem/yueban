@@ -98,6 +98,25 @@ def test_unpublished_never_in_catalog():
     assert all(p["lesson_id"] != lid for p in client.get("/api/catalog").json()["packages"])
 
 
+def test_catalog_dynasty_fallback_override_and_validation():
+    """门户朝代轴（2026-12-01）：era_note 关键词兜底归类 → 管理端人工覆盖优先 → 非法枚举 400。"""
+    script = make_script()
+    script["meta"]["era_note"] = "东汉建安十三年（公元208年），曹操南征荆州"
+    lid = make_published(topic="赤壁之战", script_json=script)
+    card = next(p for p in client.get("/api/catalog").json()["packages"] if p["lesson_id"] == lid)
+    assert card["dynasty"] == "sanguo"  # 「东汉」关键词兜底归类
+    h = {"Authorization": f"Bearer {_admin_token()}"}
+    # 人工覆盖永远优先于兜底
+    assert client.patch(f"/api/lessons/{lid}", json={"dynasty": "song"}, headers=h).status_code == 200
+    card = next(p for p in client.get("/api/catalog").json()["packages"] if p["lesson_id"] == lid)
+    assert card["dynasty"] == "song"
+    # 非法枚举 400；空值复位合法（回到关键词兜底）
+    assert client.patch(f"/api/lessons/{lid}", json={"dynasty": "bad-id"}, headers=h).status_code == 400
+    assert client.patch(f"/api/lessons/{lid}", json={"dynasty": ""}, headers=h).status_code == 200
+    card = next(p for p in client.get("/api/catalog").json()["packages"] if p["lesson_id"] == lid)
+    assert card["dynasty"] == "sanguo"
+
+
 def test_new_tables_created():
     from sqlalchemy import inspect
     with SessionLocal() as s:

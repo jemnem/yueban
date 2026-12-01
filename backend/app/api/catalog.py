@@ -54,6 +54,9 @@ def _pkg_card(lesson, analyses_count: dict[str, int]) -> dict:
     script = _get(lesson, "script_json") or {}
     meta = script.get("meta") or {}
     acts = script.get("acts") or []
+    # 朝代归属（门户筛选轴）：人工值优先，空则按 era_note/topic 关键词兜底归类
+    from ..dynasty import resolve_dynasty
+    dynasty = resolve_dynasty(_get(lesson, "dynasty"), meta.get("era_note"), _get(lesson, "topic"))
     # 抉择数与时长按单角色剧情线（每角色一条专属线，取最长线）
     lines: dict[str, int] = {}
     infer = 0
@@ -70,6 +73,7 @@ def _pkg_card(lesson, analyses_count: dict[str, int]) -> dict:
         "lesson_id": _get(lesson, "id"),
         "title": _get(lesson, "topic"),
         "era": meta.get("era_note") or "",
+        "dynasty": dynasty,
         "hook": _hook(_get(lesson, "description") or ""),  # 主题级描述（不取剧本杀 intro，避免产物叙事混入主题卡片）
         "tags": {
             "subject": "",  # 题材轴：V0.1 无结构化字段，留空由前端按时代展示

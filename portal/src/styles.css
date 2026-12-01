@@ -58,6 +58,58 @@ body::before {
 .hero p { margin-top: 8px; font-size: 13px; color: rgba(246, 239, 227, 0.66); line-height: 1.7; }
 .wall { display: grid; grid-template-columns: 1fr; gap: 14px; }
 @media (min-width: 640px) { .wall { grid-template-columns: 1fr 1fr; } }
+
+/* ---------- 朝代筛选（胶囊条 + 更多弹层，双端单组件断点切换） ---------- */
+.filterbar { display: flex; gap: 8px; overflow-x: auto; padding: 2px 4px 12px; scrollbar-width: none; }
+.filterbar::-webkit-scrollbar { display: none; }
+.pill {
+  flex: none; font-size: 13px; cursor: pointer;
+  color: rgba(246, 239, 227, 0.66); background: rgba(246, 239, 227, 0.06);
+  border: 1px solid rgba(246, 239, 227, 0.18); border-radius: 999px; padding: 6px 14px;
+}
+.pill.on { color: var(--paper); background: var(--accent-soft); border-color: var(--accent); }
+.pill.more { border-style: dashed; }
+.empty-dyn { text-align: center; padding: 56px 0; font-size: 14px; color: var(--ink-2); }
+
+/* 弹层外壳：<768px 底部抽屉 / ≥768px 居中模态 */
+.ds-overlay {
+  position: fixed; inset: 0; z-index: 900;
+  display: flex; align-items: flex-end; justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+}
+.ds-panel {
+  width: 100%; max-height: 72vh; display: flex; flex-direction: column;
+  background: var(--paper); border-radius: 16px 16px 0 0; padding: 0 18px 22px;
+  animation: ds-up 0.24s ease-out;
+}
+@keyframes ds-up { from { transform: translateY(48px); opacity: 0; } to { transform: none; opacity: 1; } }
+.ds-grab { width: 36px; height: 4px; border-radius: 2px; background: var(--line); margin: 10px auto 2px; }
+.ds-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 0 10px; }
+.ds-head b { font-family: var(--serif); font-size: 16px; letter-spacing: 2px; }
+.ds-close {
+  font-size: 12px; color: var(--ink-2); background: transparent;
+  border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; cursor: pointer;
+}
+.ds-x { display: none; border: none; background: transparent; font-size: 16px; color: var(--ink-2); cursor: pointer; padding: 2px 6px; }
+.ds-body { overflow-y: auto; }
+.ds-group { font-size: 11px; color: var(--ink-2); letter-spacing: 2px; margin: 14px 0 8px; }
+.ds-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+.ds-pill {
+  font-size: 13px; cursor: pointer; padding: 8px 15px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--paper-2); color: var(--ink);
+}
+.ds-pill.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.ds-pill.empty { opacity: 0.5; }
+@media (min-width: 768px) {
+  .ds-overlay { align-items: center; background: rgba(23, 20, 15, 0.35); }
+  .ds-panel {
+    width: 460px; max-height: 70vh; border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 8px 22px 22px; animation: ds-fade 0.2s ease-out;
+  }
+  @keyframes ds-fade { from { opacity: 0; } to { opacity: 1; } }
+  .ds-grab, .ds-close { display: none; }
+  .ds-x { display: block; }
+}
 .card {
   background: var(--paper); border-radius: var(--radius); box-shadow: var(--shadow);
   padding: 18px 18px 16px; cursor: pointer; position: relative; overflow: hidden;
@@ -72,6 +124,9 @@ body::before {
   transform: rotate(6deg); opacity: 0.85; background: var(--accent-soft);
 }
 .card h3 { font-family: var(--serif); font-size: 19px; line-height: 1.4; }
+.card-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.card-top h3 { flex: 1; }
+.card-dynasty { flex: none; font-size: 11px; color: var(--gold); border: 1px solid rgba(166, 124, 46, 0.4); border-radius: 4px; padding: 2px 8px; letter-spacing: 1px; }
 .card .era { margin-top: 4px; font-size: 12px; color: var(--ink-2); letter-spacing: 1px; }
 .card .hook { margin-top: 10px; font-size: 13px; line-height: 1.75; color: var(--ink); opacity: 0.82; }
 .card .tags { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 6px; }

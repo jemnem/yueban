@@ -46,6 +46,7 @@ def list_lessons():
     def _item(r) -> dict:
         g = lambda k: (r.get(k) if isinstance(r, dict) else getattr(r, k, None))  # noqa: E731 双形态读取
         return {"id": g("id"), "topic": g("topic"), "description": g("description") or "",
+                "dynasty": g("dynasty") or "",
                 "status": g("status"),
                 "sandbox_status": g("sandbox_status") or "draft",
                 "script_status": g("script_status") or "draft",
@@ -98,13 +99,18 @@ def patch_publish(lesson_id: str, body: dict):
 
 @router.patch("/{lesson_id}")
 def patch_lesson(lesson_id: str, body: dict):
-    """改课题名 / 主题描述（门户卡片与详情的介绍文字，管理后台可编辑）"""
+    """改课题名 / 主题描述 / 朝代归类（门户筛选轴，枚举见 app/dynasty.py，管理后台可编辑）"""
+    from ..dynasty import DYNASTY_IDS
+
     body = body or {}
     topic = str(body.get("topic", "") or "").strip()[:100]
     desc = body.get("description")
     desc = None if desc is None else str(desc).strip()[:300]
-    if not topic and desc is None:
-        raise HTTPException(400, "topic 与 description 至少提供一项")
+    dynasty = str(body.get("dynasty", "") or "").strip()
+    if dynasty and dynasty not in DYNASTY_IDS:
+        raise HTTPException(400, "dynasty 需为合法枚举值（app/dynasty.py DYNASTIES）")
+    if not topic and desc is None and "dynasty" not in body:
+        raise HTTPException(400, "topic / description / dynasty 至少提供一项")
     if settings.db_driver == "cloudbase":
         cb = _cb_lessons()
         if not cb.exists(lesson_id):
@@ -114,9 +120,11 @@ def patch_lesson(lesson_id: str, body: dict):
             patch["topic"] = topic
         if desc is not None:
             patch["description"] = desc
+        if "dynasty" in body:
+            patch["dynasty"] = dynasty
         cb.update_fields(lesson_id, patch)
         row = cb.get(lesson_id)
-        return {"topic": row["topic"], "description": row.get("description")}
+        return {"topic": row["topic"], "description": row.get("description"), "dynasty": row.get("dynasty") or ""}
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
         if not lesson:
@@ -125,9 +133,11 @@ def patch_lesson(lesson_id: str, body: dict):
             lesson.topic = topic
         if desc is not None:
             lesson.description = desc
+        if "dynasty" in body:
+            lesson.dynasty = dynasty
         lesson.updated_at = now()
         s.commit()
-        return {"topic": lesson.topic, "description": lesson.description}
+        return {"topic": lesson.topic, "description": lesson.description, "dynasty": lesson.dynasty}
 
 
 # 课件级联子表清单（P1 修复批次：单一来源，delete 与任何未来清理逻辑共用；新子表必须登记于此）
@@ -172,6 +182,7 @@ def get_lesson(lesson_id: str):
             "lesson_id": row["id"],
             "topic": row["topic"],
             "description": row.get("description") or "",
+            "dynasty": row.get("dynasty") or "",
             "status": row["status"],
             "sandbox_status": row.get("sandbox_status") or "draft",
             "content": row.get("content_json"),
@@ -194,6 +205,7 @@ def get_lesson(lesson_id: str):
             "lesson_id": lesson.id,
             "topic": lesson.topic,
             "description": lesson.description or "",
+            "dynasty": lesson.dynasty,
             "status": lesson.status,
             "sandbox_status": lesson.sandbox_status or "draft",
             "content": lesson.content_json,

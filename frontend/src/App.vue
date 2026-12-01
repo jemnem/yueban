@@ -110,6 +110,7 @@ body { margin: 0; }
 .lib-status { width: 120px; }
 .lib-range { width: 260px; }
 .lib-topic { display: block; font-family: var(--font-content); font-size: var(--text-lg); cursor: pointer; }
+.lib-dynasty { display: inline-block; margin: 4px 0 2px; padding: 1px 8px; border-radius: 999px; font-size: var(--text-xs); color: var(--primary); border: 0.5px solid var(--primary); }
 .lib-desc-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
   margin-top: 2px; max-width: 420px; font-size: 12px; line-height: 1.5; color: var(--ink3); }
 .lib-desc-text.empty { opacity: .55; }

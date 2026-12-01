@@ -17,6 +17,7 @@ export interface PkgCard {
   lesson_id: string
   title: string
   era: string
+  dynasty: string
   hook: string
   tags: { subject: string; minutes: number; choices_total: number; infer_density: number }
   folds: { script: boolean; sandbox: boolean; content: boolean; inquiry: boolean }
