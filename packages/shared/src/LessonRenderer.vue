@@ -27,6 +27,17 @@ const screens = computed(() => {
 })
 const next = () => { if (cur.value < screens.value.length - 1) { cur.value++; emit('flip', cur.value) } }
 const prev = () => { if (cur.value > 0) { cur.value--; emit('flip', cur.value) } }
+
+// 移动端滑动翻页：横向主导演才翻页（|dx|≥48px 且 |dx|>1.5|dy|），纵向滚动长屏内容不受影响
+let touchX = 0, touchY = 0
+const onTouchStart = (e: TouchEvent) => { touchX = e.touches[0].clientX; touchY = e.touches[0].clientY }
+const onTouchEnd = (e: TouchEvent) => {
+  const dx = e.changedTouches[0].clientX - touchX
+  const dy = e.changedTouches[0].clientY - touchY
+  if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.5) return
+  if (dx < 0) next()
+  else prev()
+}
 const onKey = (e: KeyboardEvent) => {
   if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { e.preventDefault(); next() }
   if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); prev() }
@@ -57,7 +68,8 @@ const tip = computed(() => bySeed([
 </script>
 
 <template>
-  <div class="deck" :style="rootStyle" :data-full="fullscreen ? '' : undefined" tabindex="0">
+  <div class="deck" :style="rootStyle" :data-full="fullscreen ? '' : undefined" tabindex="0"
+    @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd">
     <template v-for="(sc, i) in screens" :key="i">
       <section v-show="i === cur" class="screen" :class="{ cover: sc.kind === 'cover', exitkind: sc.kind === 'exit' }">
         <!-- 封面：课前引导 + 大标题 + 四要素分隔线速览 -->
@@ -72,6 +84,7 @@ const tip = computed(() => bySeed([
             </div>
           </div>
           <div class="tip" v-html="tip"></div>
+          <div class="swipe-hint">← 左右滑动翻页 →</div>
         </div>
 
         <!-- 事实屏：档案头 + 大字维度 + 左红线事实行 + 图形（figure 使 figcaption 合法） -->
@@ -141,8 +154,10 @@ const tip = computed(() => bySeed([
 .four .k { font-size: 11px; color: var(--ink3, #8c8278); letter-spacing: .2em; margin-bottom: 7px; }
 .four .v { font-size: 14.5px; color: var(--ink); font-weight: 700; line-height: 1.5; }
 .tip { font-family: var(--font-ui); font-size: 13.5px; color: var(--ink3, #8c8278); line-height: 2; max-width: 520px; margin: 0 auto; }
+.swipe-hint { display: none; font-family: var(--font-ui); font-size: 13px; color: var(--primary); letter-spacing: .18em; margin-top: 26px; }
 /* 移动端：四要素 4 列挤成细柱 → 2×2 网格（列宽翻倍），行间以底边线分隔 */
 @media (max-width: 640px) {
+  .swipe-hint { display: block; }  /* 触屏提示：滑动为主、点击热区为辅 */
   .four { grid-template-columns: repeat(2, 1fr); }
   .four > div { border-right: 1px solid var(--line, #dcd3c1); border-bottom: 1px solid var(--line, #dcd3c1); padding: 14px 10px; }
   .four > div:nth-child(2n) { border-right: none; }

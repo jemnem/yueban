@@ -61,8 +61,10 @@ function flyToNode() {
   // 桌面：节点在安全区内不打扰；移动端锁定视图：每次强制居中（视觉重心含上方卫星）
   if (!isMobile.value && sx > w * 0.18 && sx < w * 0.82 && sy > h * 0.18 && sy < h * 0.82) return
   const cyW = (n.y ?? 0) - (isMobile.value ? 20 : 0)
+  // 移动端重心取 0.64：选项卫星在节点上方约 k*fit*101px，0.52 会把卫星顶出画布上缘
+  // （被引言卡/标尺遮挡）；0.64 给卫星留足空间，节点下沿也仍在画布内
   const gx = (w * 0.5 - offX) / fit - (n.x ?? 0) * view.k
-  const gy = (h * (isMobile.value ? 0.52 : 0.5) - offY) / fit - cyW * view.k
+  const gy = (h * (isMobile.value ? 0.64 : 0.5) - offY) / fit - cyW * view.k
   const fx0 = view.x, fy0 = view.y, t0 = performance.now()
   const step = (t: number) => {
     const p = Math.min((t - t0) / 600, 1), e = 1 - Math.pow(1 - p, 3)
@@ -270,7 +272,8 @@ defineExpose({ state, view })
     <main class="sb-main">
       <div class="sb-board" ref="boardEl">
         <div class="sb-lead-m" v-if="isMobile && curNode && !state.ended">
-          {{ curNode.lead }}
+          <span class="sb-lead-cap">关口{{ curNode.stage }} · {{ curNode.title }}（{{ curNode.ownerName }}）</span>
+          <span class="sb-lead-txt">{{ curNode.lead }}</span>
           <span class="sb-lead-hint">▲ 点击图中选项，做出你的抉择</span>
           <span class="sb-legend-m"><span v-for="l in legend" :key="l.name"><i :style="{ background: l.color }"></i>{{ l.name }}</span></span>
         </div>
@@ -514,6 +517,10 @@ text.floatd { animation: sb-float 1.5s ease-out both; font-family: var(--font-co
   .sb-board { flex: none; height: 46vh; display: flex; flex-direction: column; touch-action: pan-y; }  /* 视图锁定：从地图起手的纵向滑动交给页面滚动 */
   .sb-board svg { flex: 1; min-height: 0; height: auto; }
   .sb-lead-m { display: block; margin: 6px 10px; padding: 8px 12px; border: 1px solid var(--gold, #a86b1d); background: var(--paper2, #faf7ef); font-size: 13px; line-height: 1.7; color: var(--ink2, #463e37); text-align: left; }
+  /* 关口标尺（画布顶部 stagecap）在移动端收进引言卡，画布顶部全留给卫星选项 */
+  .stagecap { display: none; }
+  .sb-lead-cap { display: block; font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--primary); margin-bottom: 4px; }
+  .sb-lead-txt { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }  /* 长引言限 4 行：引言卡过高会挤压地图、顶掉卫星 */
   .sb-aside { padding-top: 12px; gap: 10px; }
   .sb-cap { margin-bottom: 0; }
   .sb-scene { border-left: 3px solid var(--primary); padding-left: 12px; font-size: 13px; line-height: 1.8; }
