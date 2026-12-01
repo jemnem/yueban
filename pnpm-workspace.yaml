@@ -5,9 +5,9 @@ packages:
   - portal
   - packages/*
 
+allowBuilds:
+  esbuild: set this to true or false
+
 # esbuild 安装脚本需要执行（下载平台二进制），pnpm 10+ 默认拦截需显式放行
 onlyBuiltDependencies:
   - esbuild
-
-allowBuilds:
-  esbuild: set this to true or false
