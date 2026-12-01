@@ -198,8 +198,24 @@ const onTogglePublish = async () => {
 </script>
 
 <template>
-  <div class="review-panel" v-loading="loading">
-    <template v-if="data">
+  <div class="review-panel" v-loading="loading && !!data">
+    <!-- 首次进入（无数据可显示）：骨架屏占位，替代「一块白色影子」式的空膜；
+         已有内容时的刷新才走 v-loading 纸色薄遮罩 -->
+    <div v-if="loading && !data" class="rp-skeleton" aria-hidden="true">
+      <div class="sk-row">
+        <span class="sk sk-tab"></span><span class="sk sk-tab"></span>
+        <span class="sk sk-tab grow"></span>
+      </div>
+      <div class="sk-row">
+        <span class="sk sk-bar"></span>
+        <span class="sk sk-bar grow end"></span>
+      </div>
+      <div class="sk sk-block"></div>
+      <span class="sk sk-line" style="width: 92%"></span>
+      <span class="sk sk-line" style="width: 84%"></span>
+      <span class="sk sk-line" style="width: 68%"></span>
+    </div>
+    <template v-else-if="data">
       <!-- 单产物嵌入模式：状态行（审核操作内嵌在产物自己的页面；深度探究状态下沉到观点，不显示产物级状态） -->
       <template v-if="single">
         <div class="rp-tabs" v-if="active !== 'inquiry'">
@@ -320,6 +336,19 @@ const onTogglePublish = async () => {
 
 <style scoped>
 .review-panel { min-height: 320px }
+/* 首载骨架屏：纸面质感占位（shimmer），替代 Element 白膜盖空板的「白色影子」 */
+.rp-skeleton { display: flex; flex-direction: column; gap: 14px; padding: 18px 4px; }
+.sk-row { display: flex; gap: 10px; align-items: center; }
+.sk { display: inline-block; border-radius: 6px; background: linear-gradient(100deg, #efeadd 40%, #f7f3ea 50%, #efeadd 60%); background-size: 200% 100%; animation: sk-shimmer 1.4s ease-in-out infinite; }
+.sk-tab { width: 88px; height: 28px; }
+.sk-tab.grow { flex: none; width: 120px; margin-left: auto; }
+.sk-bar { width: 140px; height: 24px; }
+.sk-bar.grow { flex: 1; max-width: 46%; }
+.sk-bar.end { margin-left: auto; }
+.sk-block { height: 180px; border-radius: 8px; }
+.sk-line { height: 14px; }
+@keyframes sk-shimmer { 0% { background-position: 120% 0; } 100% { background-position: -80% 0; } }
+@media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
 .rp-tabs { display: flex; gap: 8px; align-items: center; flex-wrap: wrap }
 .rp-tab { border: 1px solid #dcdfe6; background: #fff; border-radius: 6px; padding: 6px 10px; cursor: pointer }
 .rp-tab.active { border-color: var(--el-color-primary); color: var(--el-color-primary) }

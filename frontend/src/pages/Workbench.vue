@@ -559,15 +559,16 @@ const fmtTime = (iso: string | null) =>
           <p class="pc-desc">{{ P_DESC[p.product] }}</p>
           <span class="pc-hint stale" v-if="p.stale">素材已更新，进入产物页重新生成</span>
 
-          <div class="pc-actions" @click.stop>
+          <div class="pc-actions">
             <!-- 工作台只保留首次「生成」：失败重试/重新生成/审核都在产物页 -->
             <template v-if="!p.generating && !p.approved && !p.new_version_ready && p.status !== 'pending_review' && p.status !== 'failed'">
+              <!-- @click.stop：点「生成」不触发整卡的查看详情跳转 -->
               <button class="btn primary" :disabled="!p.can_generate || !!busy" :title="p.block_reason"
-                @click="onGenerate(p)">生成</button>
+                @click.stop="onGenerate(p)">生成</button>
               <span class="pc-hint" v-if="!p.can_generate && p.block_reason">{{ p.block_reason }}</span>
             </template>
             <template v-else>
-              <span class="pc-hint">查看详情 ›</span>
+              <span class="pc-hint pc-hint-link" @click.stop="openProduct(p)">查看详情 ›</span>
             </template>
           </div>
         </article>
@@ -718,6 +719,8 @@ const fmtTime = (iso: string | null) =>
 .pc-actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin-top: auto; }
 .pc-hint { font-size: var(--text-xs); color: var(--ink3); }
 .pc-hint.stale { color: var(--gold); }
+.pc-hint-link { cursor: pointer; }
+.pc-hint-link:hover { color: var(--primary); }
 
 .btn { border: 1px solid var(--line2); background: transparent; color: var(--ink2); font-size: var(--text-xs);
   padding: 5px 14px; border-radius: var(--radius-ui); cursor: pointer; transition: all var(--transition-fast); }

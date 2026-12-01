@@ -9,3 +9,9 @@
   --el-color-primary-light-9: color-mix(in srgb, var(--primary), white 90%);
   --el-color-primary-dark-2: color-mix(in srgb, var(--primary), black 20%);
 }
+
+/* 加载遮罩：EP 默认 rgba(255,255,255,.9) 纯白膜浮在米色纸面上像一块白色影子，
+   统一改为纸色半透明 + 主题色 spinner（tokens.css 在本文件之后引入，故用字面量兜底）。 */
+.el-loading-mask { background-color: rgba(244, 240, 230, .68); }
+.el-loading-spinner .el-loading-text { color: #8c8278; font-size: 12px; }
+.el-loading-spinner .path { stroke: var(--primary, #8e2321); }
