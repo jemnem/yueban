@@ -409,6 +409,29 @@ def check_choice_structure(acts: list[dict]) -> list[str]:
     return issues
 
 
+def normalize_choice_sources(acts: list[dict], n_sources: int) -> None:
+    """幕选项 source_idx 确定性归一：str 数字/整值 float → int、过滤越界、去重、非列表置空。
+    LLM 常输出 ["3"]、3.0 或漏给；角色卡在 S1 有 audit_candidates 归一，幕选项此前裸奔过守卫。"""
+    for a in acts or []:
+        for c in a.get("choices") or []:
+            raw = c.get("source_idx")
+            idxs: list[int] = []
+            for i in (raw if isinstance(raw, list) else []):
+                if isinstance(i, bool):
+                    continue
+                if isinstance(i, int):
+                    v = i
+                elif isinstance(i, float) and i.is_integer():
+                    v = int(i)
+                elif isinstance(i, str) and i.strip().lstrip("-").isdigit():
+                    v = int(i.strip())
+                else:
+                    continue
+                if 0 <= v < n_sources and v not in idxs:
+                    idxs.append(v)
+            c["source_idx"] = idxs
+
+
 def clamp_choices(acts: list[dict], max_plausible: int = 2) -> None:
     """确定性归一：每幕推演选项（plausible=true）最多保留前 2 个，超出截断。
     史料选项（plausible=false）不数在推演额度内，不动。"""

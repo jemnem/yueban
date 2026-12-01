@@ -504,7 +504,7 @@ def script_plan_acts(course: dict, timeline: list[dict], characters: list[dict],
     tl = json.dumps(timeline, ensure_ascii=False)[:2000]
     chs = json.dumps([{k: c.get(k) for k in ("id", "name", "identity", "situation", "real_choice", "source_idx")}
                       for c in characters], ensure_ascii=False)[:2000]
-    listing = "\n".join(f"[{i}] 《{s['title']}》：{s['excerpt'][:300]}" for i, s in enumerate(sources))
+    listing = "\n".join(f"[{i}] 《{s['title']}》：{s['excerpt'][:160]}" for i, s in enumerate(sources))
     fb = ""
     if feedback:
         fb = f"\n全局修改要求（贯穿整个流水线，必须逐条落实；未点名的部分尽量保持原样）：\n{feedback[:800]}"

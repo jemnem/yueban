@@ -330,3 +330,36 @@ def test_apply_gotos_whitelist():
     kc.apply_gotos(s["acts"], {"1:1": "ending:e03", "4:1": "ending:e13"}, s["endings"])
     assert a0["choices"][1]["goto"] == "ending:e03"
     assert a4["choices"][1]["goto"] == "ending:e13"
+
+
+# ---------- normalize_choice_sources（回归：幕选项 source_idx 未归一致 404 fail closed） ----------
+
+def test_normalize_choice_sources_coerces_and_filters():
+    from app.pipeline import script_checks as kc
+
+    acts = [{"no": 1, "choices": [
+        {"plausible": False, "source_idx": ["2", 3.0, " 1 ", 9, True, "x", None]},   # → [2,3,1]
+        {"plausible": True, "source_idx": "0"},                                       # 非列表 → []
+        {"plausible": True, "source_idx": None},                                      # 缺 → []
+        {"plausible": False, "source_idx": [0, 0, 2]},                                # 去重 → [0,2]
+        {"plausible": False, "source_idx": [-1, 5]},                                  # 越界过滤 → [5]（n=6）
+    ]}]
+    kc.normalize_choice_sources(acts, 6)
+    cs = acts[0]["choices"]
+    assert cs[0]["source_idx"] == [2, 3, 1]
+    assert cs[1]["source_idx"] == []
+    assert cs[2]["source_idx"] == []
+    assert cs[3]["source_idx"] == [0, 2]
+    assert cs[4]["source_idx"] == [5]
+
+
+def test_normalize_fixes_string_idx_in_full_script():
+    """完整剧本里幕选项 source_idx 为字符串数字时，归一后 check_script 不再报 source_idx 问题"""
+    s = make_script()
+    for a in s["acts"]:
+        for c in a.get("choices") or []:
+            if c.get("plausible") is False and c.get("source_idx"):
+                c["source_idx"] = [str(i) for i in c["source_idx"]]
+    kc.normalize_choice_sources(s["acts"], 3)
+    issues = [i for i in kc.check_script(s, make_timeline(), 3) if "source_idx" in i]
+    assert issues == []

@@ -238,6 +238,7 @@ def run_script_pipeline(lesson_id: str, feedback: str | None = None, reuse_candi
     healed: list[str] = []
     try:
         store.stage_upsert(lesson_id, 404, "running")
+        kc.normalize_choice_sources(script["acts"], len(sources))  # 幕选项 source_idx 确定性归一
         issues = kc.check_script(script, timeline, len(sources))
         if issues:
             kc.clamp_choices(script["acts"])  # 确定性归一：推演选项 ≤2
@@ -255,6 +256,7 @@ def run_script_pipeline(lesson_id: str, feedback: str | None = None, reuse_candi
                 kc.apply_gotos(script["acts"], br.get("gotos") or {}, script["endings"])
                 kc.fill_missing_branches(script["acts"], script["branches"], script["endings"])
                 kc.clamp_choices(script["acts"])
+                kc.normalize_choice_sources(script["acts"], len(sources))
                 issues = kc.check_script(script, timeline, len(sources))
                 if not issues:
                     ok, why = kc.check_real_path(script["acts"], script["endings"])
