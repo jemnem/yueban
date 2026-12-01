@@ -1,8 +1,9 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
-// 门户路由（design D15）：卡片墙 → 详情 → 游玩/结局 → 我的；base=/（与 admin /admin 分域）
+// 门户路由（design D15）：卡片墙 → 详情 → 游玩/结局 → 我的。
+// base 取构建 BASE_URL：本地 dev=/，云上静态托管=/portal/（管理端占根路径，路由规则做前缀级 404 回退）
 export const router = createRouter({
-  history: createWebHistory(),
+  history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
     { path: '/', name: 'home', component: () => import('./pages/Home.vue') },
     { path: '/pkg/:id', name: 'pkg', component: () => import('./pages/Pkg.vue') },

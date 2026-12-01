@@ -1,8 +1,11 @@
 /** 门户 API（匿名可达；x-user-key = 匿名 uuid，服务端据此判定完局与权益） */
 import { getAnonUuid } from './user'
 
+// API base：构建期由 VITE_API_BASE 注入（云上=HTTP 网关域名；本地 dev 走 vite proxy 缺省空串）
+const API_BASE: string = import.meta.env.VITE_API_BASE ?? ''
+
 async function req(path: string, init?: RequestInit) {
-  const r = await fetch(path, {
+  const r = await fetch(API_BASE + path, {
     ...init,
     cache: 'no-store',  // 同 URL 不同匿名身份数据不同（完局进度/折可用性），严禁 HTTP 缓存回放
     headers: { 'x-user-key': getAnonUuid(), ...(init?.headers || {}) },
