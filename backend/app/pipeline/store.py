@@ -15,7 +15,7 @@ import hashlib
 from datetime import datetime, timezone
 
 from ..config import settings
-from ..models import ContentDraft, GenerationTask, InquiryCard, Lesson, Source, utcnow
+from ..models import ContentDraft, GenerationTask, InquiryCard, Lesson, Source, uid, utcnow
 
 
 def _now_iso() -> str:
@@ -424,7 +424,9 @@ def inquiry_card_insert(payload: dict) -> dict:
     if is_cloudbase():
         from ..storage_cb import client
         from ..storage_cb.review import INQUIRY
-        return client.insert(INQUIRY, [payload])[0]
+        row = dict(payload)
+        row.setdefault("id", uid())  # REST 直插绕过 ORM default=uid，缺 id 会撞 not-null
+        return client.insert(INQUIRY, [row])[0]
     from ..db import SessionLocal
     with SessionLocal() as s:
         card = InquiryCard(**payload)

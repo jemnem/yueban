@@ -1031,3 +1031,30 @@ def test_claim_filter_or_syntax(monkeypatch, mod, func):
     assert f["id"] == "eq.lesson-x"
     or_val = f["or"]
     assert or_val.startswith("(") and "or=" not in or_val
+
+
+# ---------- inquiry_card_insert 自动补 id（回归：AI 观点文章落库 23502 not-null） ----------
+
+def test_inquiry_card_insert_fills_uid(monkeypatch):
+    """cloudbase 轨插入探究卡缺 id 时必须自动补 uid（对齐 ORM default=uid）"""
+    from app.pipeline import store as store_mod
+
+    seen = {}
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    monkeypatch.setattr(cb_client, "insert",
+                        lambda t, rows: seen.setdefault("rows", rows) or rows)
+    card = store_mod.inquiry_card_insert({"lesson_id": "l1", "stance": "s", "claim": "c",
+                                          "student_name": "x", "evidence_json": {},
+                                          "origin": "ai", "status": "pending_review",
+                                          "created_at": "2026-12-01T00:00:00"})
+    assert card["id"] and len(card["id"]) == 32
+    assert seen["rows"][0]["id"] == card["id"]
+
+
+def test_inquiry_card_insert_preserves_explicit_id(monkeypatch):
+    from app.pipeline import store as store_mod
+
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    monkeypatch.setattr(cb_client, "insert", lambda t, rows: rows)
+    card = store_mod.inquiry_card_insert({"id": "abc123", "lesson_id": "l1"})
+    assert card["id"] == "abc123"
