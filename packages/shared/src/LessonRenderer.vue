@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 六屏课件渲染器（spec: rendering）——视觉基准：preview-four.html 样板（档案编辑部风）
 // 编辑预览/分享页/放映模式共用；只消费 theme token + lesson JSON
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { resolveTheme } from './theme-resolver'
 import FigureView from './FigureView.vue'
 import themeDefault from './themes/default.json'
@@ -28,10 +28,54 @@ const screens = computed(() => {
 const next = () => { if (cur.value < screens.value.length - 1) { cur.value++; emit('flip', cur.value) } }
 const prev = () => { if (cur.value > 0) { cur.value--; emit('flip', cur.value) } }
 
-// 移动端滑动翻页：横向主导演才翻页（|dx|≥48px 且 |dx|>1.5|dy|），纵向滚动长屏内容不受影响
+// —— 移动端纵向连续滚动形态（spec: mobile-scroll）——
+// <768px：所有屏纵向铺开原生上滑，顶栏章节胶囊 + 金色进度条联动；≥768px 保留整屏翻页 deck
+const isMobile = ref(false)
+let mq: MediaQueryList | null = null
+const onMqChange = (e: MediaQueryListEvent) => { isMobile.value = e.matches }
+
+const deckRef = ref<HTMLElement | null>(null)
+const screenEls: (HTMLElement | null)[] = []
+const setScreenRef = (el: any, i: number) => { if (el) screenEls[i] = el }
+
+const progress = ref(0)
+const active = ref(0)
+const onScroll = (e: Event) => {
+  if (!isMobile.value) return
+  const el = e.target as HTMLElement
+  const max = el.scrollHeight - el.clientHeight
+  progress.value = max > 0 ? Math.min(1, el.scrollTop / max) : 0
+  // 当前小节：最后一个 offsetTop 已越过视口 35% 线的屏（与胶囊高亮/flip 事件联动）
+  let idx = 0
+  for (let i = 0; i < screenEls.length; i++) {
+    const s = screenEls[i]
+    if (s && s.offsetTop <= el.scrollTop + el.clientHeight * 0.35) idx = i
+  }
+  if (idx !== active.value) { active.value = idx; emit('flip', idx) }
+}
+const jumpTo = (i: number) => {
+  const s = screenEls[i]
+  if (!deckRef.value || !s) return
+  deckRef.value.scrollTo({ top: Math.max(0, s.offsetTop - 54), behavior: 'smooth' })  // 54 ≈ 顶栏胶囊行底
+}
+// 章节胶囊文案：引 / 各节维度（缺省落中文数字）/ 局——与 screens 下标一一对应
+const CN_NUM = ['壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖', '拾']
+const chapters = computed(() => {
+  const list = ['引']
+  ;(props.lesson?.sections ?? []).forEach((s: any, i: number) => list.push(s?.dim || CN_NUM[i] || String(i + 1)))
+  if (props.sandboxLabel) list.push('局')
+  return list
+})
+watch(() => props.lesson, () => {  // 编辑预览换课时复位滚动位置
+  progress.value = 0; active.value = 0
+  deckRef.value?.scrollTo({ top: 0 })
+})
+
+// 移动端滑动翻页（仅桌面/窄窗口非滚动形态生效）：横向主导演才翻页（|dx|≥48px 且 |dx|>1.5|dy|），纵向滚动长屏内容不受影响
 let touchX = 0, touchY = 0
 const onTouchStart = (e: TouchEvent) => { touchX = e.touches[0].clientX; touchY = e.touches[0].clientY }
 const onTouchEnd = (e: TouchEvent) => {
+  if (isMobile.value) return  // 移动端走原生纵向滚动，横滑手势不再翻页
   const dx = e.changedTouches[0].clientX - touchX
   const dy = e.changedTouches[0].clientY - touchY
   if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.5) return
@@ -39,11 +83,20 @@ const onTouchEnd = (e: TouchEvent) => {
   else prev()
 }
 const onKey = (e: KeyboardEvent) => {
+  if (isMobile.value) return
   if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { e.preventDefault(); next() }
   if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); prev() }
 }
-onMounted(() => { if (props.keyboard !== false) window.addEventListener('keydown', onKey) })
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+onMounted(() => {
+  mq = window.matchMedia('(max-width: 767px)')
+  isMobile.value = mq.matches
+  mq.addEventListener('change', onMqChange)
+  if (props.keyboard !== false) window.addEventListener('keydown', onKey)
+})
+onBeforeUnmount(() => {
+  mq?.removeEventListener('change', onMqChange)
+  window.removeEventListener('keydown', onKey)
+})
 
 // 主题核心 4 token + 可选扩展 token（gold/line/ink2/字体等），主题缺省时走 CSS fallback
 const TOKEN_VAR: Record<string, string> = {
@@ -68,10 +121,20 @@ const tip = computed(() => bySeed([
 </script>
 
 <template>
-  <div class="deck" :style="rootStyle" :data-full="fullscreen ? '' : undefined" tabindex="0"
-    @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd">
+  <div ref="deckRef" class="deck" :style="rootStyle" :data-full="fullscreen ? '' : undefined"
+    :data-mobile="isMobile ? '' : undefined" tabindex="0"
+    @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" @scroll.passive="onScroll">
+    <!-- 移动端顶栏：章节胶囊（横向可滑）+ 金色进度条；左上回卷宗浮层钉在其上方 -->
+    <div v-if="isMobile" class="mtop">
+      <div class="caps">
+        <button v-for="(c, i) in chapters" :key="i" class="cap" :class="{ on: i === active }"
+          @click.stop="jumpTo(i)">{{ c }}</button>
+      </div>
+      <div class="pbar"><div class="pfill" :style="{ width: (progress * 100).toFixed(1) + '%' }" /></div>
+    </div>
     <template v-for="(sc, i) in screens" :key="i">
-      <section v-show="i === cur" class="screen" :class="{ cover: sc.kind === 'cover', exitkind: sc.kind === 'exit' }">
+      <section v-show="isMobile || i === cur" class="screen" :class="{ cover: sc.kind === 'cover', exitkind: sc.kind === 'exit' }"
+        :ref="el => setScreenRef(el, i)">
         <!-- 封面：课前引导 + 大标题 + 四要素分隔线速览 -->
         <div v-if="sc.kind === 'cover'" class="wrap center">
           <div class="t0">课 前 引 导</div>
@@ -84,7 +147,7 @@ const tip = computed(() => bySeed([
             </div>
           </div>
           <div class="tip" v-html="tip"></div>
-          <div class="swipe-hint">← 左右滑动翻页 →</div>
+          <div class="swipe-hint">{{ isMobile ? '↑ 上下滑动阅读' : '← 左右滑动翻页 →' }}</div>
         </div>
 
         <!-- 事实屏：档案头 + 大字维度 + 左红线事实行 + 图形（figure 使 figcaption 合法） -->
@@ -124,11 +187,13 @@ const tip = computed(() => bySeed([
       </section>
     </template>
 
-    <button class="zone left" aria-label="上一屏" @click="prev" />
-    <button class="zone right" aria-label="下一屏" @click="next" />
+    <template v-if="!isMobile">
+      <button class="zone left" aria-label="上一屏" @click="prev" />
+      <button class="zone right" aria-label="下一屏" @click="next" />
+      <span class="pager">{{ cur + 1 }} / {{ screens.length }}</span>
+    </template>
     <!-- 常驻回卷宗指引：任何一屏都可返回（此前只有出口屏有，翻到一半回不去） -->
     <button v-if="backLabel" class="back-float" @click.stop="emit('back')">‹ {{ backLabel }}</button>
-    <span class="pager">{{ cur + 1 }} / {{ screens.length }}</span>
   </div>
 </template>
 
@@ -211,4 +276,29 @@ figcaption { font-family: var(--font-ui); font-size: 12px; color: var(--ink3, #8
 .back-float:hover { color: var(--primary); border-color: var(--primary); }
 .pager { position: fixed; right: 20px; bottom: var(--pager-bottom, 16px); z-index: 6; pointer-events: none; font-family: var(--font-ui); font-size: var(--text-xs, 12px); color: var(--ink3, #8c8278); }  /* fixed：长屏滚动时页标始终钉在视口右下角，不混入内容 */
 .deck .pager { color: inherit; opacity: .45; }
+
+/* —— 移动端纵向连续滚动形态（data-mobile 分支，<768px 由 JS matchMedia 控制）—— */
+/* 屏从「整页」变「纸卡」：高度随内容自然延展，卡片间以分隔线呼吸 */
+.deck[data-mobile] .screen { min-height: auto; }
+.deck[data-mobile] .wrap { padding: 30px 18px 34px; }
+.deck[data-mobile] .screen.cover { min-height: 82vh; }
+.deck[data-mobile] .screen.exitkind { min-height: 72vh; }
+.deck[data-mobile] .h1 { font-size: clamp(36px, 10vw, 52px); }
+.deck[data-mobile] .bigw { font-size: clamp(34px, 9vw, 46px); }
+
+/* 顶栏：章节胶囊 + 金色进度条；sticky 钉在滚动容器顶，back-float 钉在其上方 */
+.mtop { position: sticky; top: 0; z-index: 7; padding-top: 42px;
+  background: color-mix(in srgb, var(--bg) 94%, transparent);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--line, #dcd3c1); }
+.caps { display: flex; gap: 8px; overflow-x: auto; padding: 9px 12px; scrollbar-width: none; -ms-overflow-style: none; }
+.caps::-webkit-scrollbar { display: none; }
+.cap { flex: 0 0 auto; font-family: var(--font-ui); font-size: 12px; letter-spacing: .1em;
+  padding: 5px 14px; border-radius: 999px; border: 1px solid var(--line2, #c9bfa9);
+  background: transparent; color: var(--ink2, #463e37); cursor: pointer; transition: background .15s, color .15s; }
+.cap.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+.pbar { height: 2px; background: var(--line, #dcd3c1); }
+.pfill { height: 100%; background: var(--gold, #b8860b); transition: width .15s linear; }
+.deck[data-mobile] .back-float { top: 7px; }  /* 回卷宗浮层移入顶栏 padding 区，不遮胶囊 */
+.deck[data-mobile] .swipe-hint { margin-top: 18px; }
 </style>
