@@ -385,6 +385,37 @@ def test_lessons_insert_generates_uid(monkeypatch):
     assert len(row["id"]) == 32 and row["status"] == "draft" and row["topic"] == "五四运动"
 
 
+def test_patch_lesson_cb_dynasty_passthrough(monkeypatch):
+    """回归（2026-12-01 线上 500）：管理端 PATCH dynasty 在 cloudbase 轨必须透传到 update_fields。
+    当初真实故障是云端 PG 缺列（PGRST204 schema cache），单测锁路由白名单逻辑防再犯。"""
+    from fastapi import HTTPException
+
+    from app.api.lessons import patch_lesson
+
+    monkeypatch.setattr(settings, "db_driver", "cloudbase")
+    seen = {}
+    monkeypatch.setattr(cb_lessons, "exists", lambda lid: seen.setdefault("exists", lid) or True)
+    monkeypatch.setattr(cb_lessons, "update_fields", lambda lid, patch: seen.update(update=(lid, patch)))
+    monkeypatch.setattr(cb_lessons, "get", lambda lid: {"topic": "赤壁之战", "description": "", "dynasty": "sanguo"})
+
+    row = patch_lesson("l1", {"dynasty": "sanguo"})
+    assert row["dynasty"] == "sanguo"
+    lid, patch = seen["update"]
+    assert lid == "l1" and patch["dynasty"] == "sanguo"
+
+    # 清除（空串=回到自动归类）同样透传
+    patch_lesson("l1", {"dynasty": ""})
+    assert seen["update"][1]["dynasty"] == ""
+
+    # 非法枚举 → 400 且不触库
+    monkeypatch.setattr(cb_lessons, "update_fields", lambda lid, patch: (_ for _ in ()).throw(AssertionError("不应触库")))
+    try:
+        patch_lesson("l1", {"dynasty": "hack"})
+        raise AssertionError("应 400")
+    except HTTPException as e:
+        assert e.status_code == 400
+
+
 # ---------- B2：catalog cloudbase 分发 ----------
 
 def test_catalog_dispatches_to_rest(monkeypatch):
