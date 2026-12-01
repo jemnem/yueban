@@ -22,15 +22,15 @@ const finished = computed(() => data.value?.finished ?? false)
 const script = computed(() => data.value?.folds?.script)
 
 
-// 折卡显示规则：产物存在 → 显示（完局解锁 / 未完局锁住引导完局）；产物不存在 → 整卡隐藏（管理后台未生成的折不出现）
+// 折卡显示规则：产物存在 → 显示（折二案卷导读开锁直入，折三/四完局解锁）；产物不存在 → 整卡隐藏（管理后台未生成的折不出现）
 const avail = computed<{ content: boolean; sandbox: boolean; inquiry: boolean }>(() => data.value?.folds_available || { content: false, sandbox: false, inquiry: false })
 const folds = computed(() => {
   const scriptOk = !!script.value
   const list = [
     { no: '壹', title: '入局 · 剧本杀', desc: '扮演历史人物，用抉择走出你的结局', show: scriptOk, on: scriptOk, go: () => router.push(`/play/${data.value!.lesson_id}`) },
     {
-      title: '案卷导读', desc: finished.value ? '通读案卷，看清这段历史的大势与细节' : '完局后解锁',
-      show: !!avail.value.content, on: finished.value && !!avail.value.content, go: () => router.push(`/lesson/${data.value!.lesson_id}`),
+      title: '案卷导读', desc: '通读案卷，看清这段历史的大势与细节',
+      show: !!avail.value.content, on: !!avail.value.content, go: () => router.push(`/lesson/${data.value!.lesson_id}`),
     },
     {
       title: '沙盘演练', desc: finished.value ? '在交互沙盘上重走这段历史' : '完局后解锁',

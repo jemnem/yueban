@@ -131,9 +131,10 @@ def test_play_projection_and_deep_fold_trim():
     assert r.status_code == 200
     data = r.json()
     assert data["finished"] is False
-    # 折一可用；折二三四服务端裁剪（不只是前端置灰）
+    # 折一可用；折二导读开锁直发（未完局）；折三/四服务端裁剪（不只是前端置灰）
     assert data["folds"]["script"]["acts"]
-    for k in ("content", "sandbox", "inquiry"):
+    assert "content" in data["folds"]
+    for k in ("sandbox", "inquiry", "reveal"):
         assert k not in data["folds"]
     _assert_no_internal(data)
     # 投影白名单：choices 只含 seal/label/deltas

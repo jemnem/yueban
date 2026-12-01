@@ -1,7 +1,8 @@
 """公开游玩投影（spec: public-catalog，design D3/D4）：GET /api/play/{lesson_id} 无登录墙。
 折一剧本杀按玩家视角白名单投影（剔除 plausible/outcome_hint/real_choice/review_marks 等内部字段，
-防剧透）；折二/三/四（content/sandbox/inquiry）仅在该 user_key 有完局 play_sessions 记录时下发——
-锁在数据不在前端（D14 防开图作弊，服务端裁剪）。未上架或不存在 → 404。
+防剧透）；折二案卷导读（content）开锁直发——未完局也可通读；折三/四（sandbox/inquiry）
+仅在该 user_key 有完局 play_sessions 记录时下发——锁在数据不在前端（D14 防开图作弊，服务端裁剪）。
+未上架或不存在 → 404。
 权益校验（spec: player-entitlements）：数据期上架包隐式免费，entitlements 行存在则按行放行。"""
 from fastapi import APIRouter, Header, HTTPException, Response
 from sqlalchemy import func, or_, select
@@ -201,11 +202,12 @@ def play_data(lesson_id: str, x_user_key: str = Header(default=""), response: Re
         }
         if x_user_key:
             resp["session_nonce"] = sign_nonce(row["id"], x_user_key)
+        # 折二案卷导读：开锁直发（不要求完局）
+        if flags["content"]:
+            resp["folds"]["content"] = row.get("content_json") or {}
         if finished:
             if flags["script"]:
                 resp["folds"]["reveal"] = _project_reveal(row.get("script_json") or {})
-            if flags["content"]:
-                resp["folds"]["content"] = row.get("content_json") or {}
             if flags["sandbox"]:
                 resp["folds"]["sandbox"] = row.get("sandbox_json") or {}
             if flags["inquiry"]:
@@ -243,12 +245,13 @@ def play_data(lesson_id: str, x_user_key: str = Header(default=""), response: Re
         # 完局 nonce：客户端完局上报时回传，服务端据此判 verified（无 user_key 不发——匿名裸请求不解锁）
         if x_user_key:
             resp["session_nonce"] = sign_nonce(lesson.id, x_user_key)
-        # 折二/三/四：仅完局后下发（服务端裁剪，不是前端置灰）
+        # 折二案卷导读：开锁直发（不要求完局）
+        if is_approved(lesson, "content"):
+            resp["folds"]["content"] = lesson.content_json or {}
+        # 折三/四：仅完局后下发（服务端裁剪，不是前端置灰）
         if finished:
             if is_approved(lesson, "script"):
                 resp["folds"]["reveal"] = _project_reveal(lesson.script_json or {})  # 揭底：结局页史实对照用
-            if is_approved(lesson, "content"):
-                resp["folds"]["content"] = lesson.content_json or {}
             if is_approved(lesson, "sandbox"):
                 resp["folds"]["sandbox"] = lesson.sandbox_json or {}
             if is_approved(lesson, "inquiry"):
