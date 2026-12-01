@@ -10,7 +10,6 @@ import { trackVisit } from '@xueban/shared'
 const route = useRoute()
 const lessonId = route.params.id as string
 
-const gate = ref(false)
 const err = ref('')
 const loading = ref(true)
 const analyses = ref<any[]>([])
@@ -20,10 +19,9 @@ async function load() {
   loading.value = true
   try {
     analyses.value = (await getInquiryAnalyses(lessonId)).analyses || []
-    trackVisit(lessonId) // 访问埋点：仅内容可读（未过完局门槛）才计数
+    trackVisit(lessonId) // 访问埋点：仅内容加载成功计数
   } catch (e: any) {
-    if (e.code === 403) gate.value = true
-    else err.value = e.message
+    err.value = e.message
   }
   loading.value = false
 }
@@ -31,21 +29,11 @@ async function load() {
 
 <template>
   <main class="page">
-    <div v-if="gate" class="gate">
-      <p>🔒 完局第一折（剧本杀）后，深度探究才会解锁。</p>
-      <button class="ghost" @click="$router.push(`/play/${lessonId}`)">去推演 →</button>
+    <div class="meta-row">
+      <span>第肆折 · 深度探究</span>
     </div>
-    <template v-else>
-      <div class="meta-row">
-        <span>第肆折 · 深度探究</span>
-      </div>
-      <InquiryReader :analyses="analyses" :load-card="getInquiryCard" />
-      <p v-if="err" class="err">{{ err }}</p>
-    </template>
-    <div v-if="!gate && loading" class="loading">展开卷宗…</div>
+    <InquiryReader :analyses="analyses" :load-card="getInquiryCard" />
+    <p v-if="err" class="err">{{ err }}</p>
+    <div v-if="loading" class="loading">展开卷宗…</div>
   </main>
 </template>
-
-<style scoped>
-.gate { text-align: center; padding: 80px 20px; font-size: 14px; color: var(--ink-2); }
-</style>

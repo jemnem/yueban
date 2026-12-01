@@ -3,7 +3,6 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getPlay } from '../api'
 import type { PlayData } from '../api'
-import { notify } from '../ui'
 
 const route = useRoute()
 const router = useRouter()
@@ -18,11 +17,10 @@ onMounted(async () => {
   }
 })
 
-const finished = computed(() => data.value?.finished ?? false)
 const script = computed(() => data.value?.folds?.script)
 
 
-// 折卡显示规则：产物存在 → 显示（折二案卷导读开锁直入，折三/四完局解锁）；产物不存在 → 整卡隐藏（管理后台未生成的折不出现）
+// 折卡显示规则：产物存在 → 显示（全折开锁，仅审核闸门；完局只作统计不影响入口）；产物不存在 → 整卡隐藏（管理后台未生成的折不出现）
 const avail = computed<{ content: boolean; sandbox: boolean; inquiry: boolean }>(() => data.value?.folds_available || { content: false, sandbox: false, inquiry: false })
 const folds = computed(() => {
   const scriptOk = !!script.value
@@ -33,12 +31,12 @@ const folds = computed(() => {
       show: !!avail.value.content, on: !!avail.value.content, go: () => router.push(`/lesson/${data.value!.lesson_id}`),
     },
     {
-      title: '沙盘演练', desc: finished.value ? '在交互沙盘上重走这段历史' : '完局后解锁',
-      show: !!avail.value.sandbox, on: finished.value && !!avail.value.sandbox, go: () => router.push(`/sandbox/${data.value!.lesson_id}`),
+      title: '沙盘演练', desc: '在交互沙盘上重走这段历史',
+      show: !!avail.value.sandbox, on: !!avail.value.sandbox, go: () => router.push(`/sandbox/${data.value!.lesson_id}`),
     },
     {
-      title: '深度探究', desc: finished.value ? '阅读已生成的多视角分析' : '完局后解锁',
-      show: !!avail.value.inquiry, on: finished.value && !!avail.value.inquiry,
+      title: '深度探究', desc: '阅读已生成的多视角分析',
+      show: !!avail.value.inquiry, on: !!avail.value.inquiry,
       go: () => router.push(`/inquiry/${data.value!.lesson_id}`),
     },
   ]
@@ -46,10 +44,6 @@ const folds = computed(() => {
   let i = 0
   return list.filter((f) => f.show).map((f) => ({ ...f, no: nums[i++] }))
 })
-
-const gate = (f: { on: boolean }) => {
-  if (!f.on) notify('先完局第一折，后续折页才会解锁')
-}
 </script>
 
 <template>
@@ -63,10 +57,10 @@ const gate = (f: { on: boolean }) => {
         <p v-if="data?.description" class="hook">{{ data.description }}</p>  <!-- 主题级描述（门户介绍）；剧本杀 intro 仅游玩页使用 -->
       </section>
       <section class="folds">
-        <button v-for="f in folds" :key="f.no" class="fold" :class="{ locked: !f.on }" @click="f.on ? f.go() : gate(f)">
+        <button v-for="f in folds" :key="f.no" class="fold" @click="f.go()">
           <span class="no">{{ f.no }}</span>
           <span class="t"><b>{{ f.title }}</b><span>{{ f.desc }}</span></span>
-          <span class="go">{{ f.on ? '进入 →' : '未解锁' }}</span>
+          <span class="go">进入 →</span>
         </button>
       </section>
     </template>

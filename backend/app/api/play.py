@@ -1,8 +1,9 @@
 """公开游玩投影（spec: public-catalog，design D3/D4）：GET /api/play/{lesson_id} 无登录墙。
-折一剧本杀按玩家视角白名单投影（剔除 plausible/outcome_hint/real_choice/review_marks 等内部字段，
-防剧透）；折二案卷导读（content）开锁直发——未完局也可通读；折三/四（sandbox/inquiry）
-仅在该 user_key 有完局 play_sessions 记录时下发——锁在数据不在前端（D14 防开图作弊，服务端裁剪）。
-未上架或不存在 → 404。
+当前全折开锁（运营决策：先不加锁）：折一剧本杀玩家视角白名单投影（剔除 plausible/outcome_hint/
+real_choice/review_marks 等内部字段防剧透——但揭底 reveal 直发）；折二/三/四（content/sandbox/inquiry）
+仅受「产物审核闸门」约束（approved 才下发），不再要求完局。未上架或不存在 → 404。
+完局（finished）仍照常统计上报，仅保留为运营看板口径，不做内容门禁；如需重新加锁，
+恢复各端点的 _user_finished 判定即可（git 历史见 770795a 之前版本）。
 权益校验（spec: player-entitlements）：数据期上架包隐式免费，entitlements 行存在则按行放行。"""
 from fastapi import APIRouter, Header, HTTPException, Response
 from sqlalchemy import func, or_, select
@@ -87,8 +88,8 @@ def _project_reveal(script: dict) -> dict:
 
 
 def _user_finished(lesson_id: str, user_key: str) -> bool:
-    """完局判定（D4 防伪造批次）：user_key 存在该包 script 类型的 verified 完局记录。
-    verified 由 stats.py 落库时判定（nonce 签名 + 服务端时长窗 + 决策覆盖），裸"abandon 为空"行不再解锁。"""
+    """完局判定（统计口径，非内容门禁——全折开锁后仅用于 finished 字段与 Me 页进度）。
+    verified 由 stats.py 落库时判定（nonce 签名 + 服务端时长窗 + 决策覆盖），防伪造完局数据。"""
     if not user_key:
         return False
     if settings.db_driver == "cloudbase":
@@ -108,7 +109,7 @@ def _check_analyze_quota(user_key: str) -> None:
     """深度分析每日配额（P0-2）：公开 SSE 无鉴权，按 user_key 每日限额防 LLM 费用攻击。
     无 user_key 直接拒绝（连伪造完局的匿名流量也进不来）；计数原子 upsert（先扣后查，多 worker 一致）。"""
     if not user_key:
-        raise HTTPException(429, "请先进入剧本杀完局后再使用深度分析")
+        raise HTTPException(429, "缺少匿名身份，无法使用深度分析")
     key = f"analyze:{user_key}:{utcnow().date().isoformat()}"
     if settings.db_driver == "cloudbase":
         from ..storage_cb import quota as cb_quota
@@ -202,18 +203,17 @@ def play_data(lesson_id: str, x_user_key: str = Header(default=""), response: Re
         }
         if x_user_key:
             resp["session_nonce"] = sign_nonce(row["id"], x_user_key)
-        # 折二案卷导读：开锁直发（不要求完局）
+        # 全折开锁：产物 approved 即直发，不再要求完局
+        if flags["script"]:
+            resp["folds"]["reveal"] = _project_reveal(row.get("script_json") or {})
         if flags["content"]:
             resp["folds"]["content"] = row.get("content_json") or {}
-        if finished:
-            if flags["script"]:
-                resp["folds"]["reveal"] = _project_reveal(row.get("script_json") or {})
-            if flags["sandbox"]:
-                resp["folds"]["sandbox"] = row.get("sandbox_json") or {}
-            if flags["inquiry"]:
-                inquiry = _project_inquiry(row.get("inquiry_json") or {})
-                inquiry["analyses_count"] = analyses_count
-                resp["folds"]["inquiry"] = inquiry
+        if flags["sandbox"]:
+            resp["folds"]["sandbox"] = row.get("sandbox_json") or {}
+        if flags["inquiry"]:
+            inquiry = _project_inquiry(row.get("inquiry_json") or {})
+            inquiry["analyses_count"] = analyses_count
+            resp["folds"]["inquiry"] = inquiry
         return resp
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
@@ -242,27 +242,25 @@ def play_data(lesson_id: str, x_user_key: str = Header(default=""), response: Re
                    if is_approved(lesson, "script") else {}),
             },
         }
-        # 完局 nonce：客户端完局上报时回传，服务端据此判 verified（无 user_key 不发——匿名裸请求不解锁）
+        # 完局 nonce：客户端完局上报时回传，服务端据此判 verified（统计口径，非门禁）
         if x_user_key:
             resp["session_nonce"] = sign_nonce(lesson.id, x_user_key)
-        # 折二案卷导读：开锁直发（不要求完局）
+        # 全折开锁：产物 approved 即直发，不再要求完局
+        if is_approved(lesson, "script"):
+            resp["folds"]["reveal"] = _project_reveal(lesson.script_json or {})  # 揭底：史实对照/复盘揭示
         if is_approved(lesson, "content"):
             resp["folds"]["content"] = lesson.content_json or {}
-        # 折三/四：仅完局后下发（服务端裁剪，不是前端置灰）
-        if finished:
-            if is_approved(lesson, "script"):
-                resp["folds"]["reveal"] = _project_reveal(lesson.script_json or {})  # 揭底：结局页史实对照用
-            if is_approved(lesson, "sandbox"):
-                resp["folds"]["sandbox"] = lesson.sandbox_json or {}
-            if is_approved(lesson, "inquiry"):
-                inquiry = _project_inquiry(lesson.inquiry_json or {})
-                inquiry["analyses_count"] = analyses_count  # 已生成深度分析数
-                resp["folds"]["inquiry"] = inquiry
+        if is_approved(lesson, "sandbox"):
+            resp["folds"]["sandbox"] = lesson.sandbox_json or {}
+        if is_approved(lesson, "inquiry"):
+            inquiry = _project_inquiry(lesson.inquiry_json or {})
+            inquiry["analyses_count"] = analyses_count  # 已生成深度分析数
+            resp["folds"]["inquiry"] = inquiry
         return resp
 
 
 # ---------- 折四深度探究（门户公开端点，spec: add-script-branch-canvas 后的门户重组） ----------
-# 完局门禁沿用 D14（锁在数据不在前端）；生成走既有 inquiry 管线（save_deep_analysis 含适宜性闸门）
+# 全折开锁：完局门禁已删（运营决策），生成走既有 inquiry 管线（save_deep_analysis 含适宜性闸门）
 
 
 def _project_inquiry(inquiry: dict) -> dict:
@@ -293,20 +291,16 @@ def _published_row_or_404(lesson_id: str) -> dict:
 @router.get("/{lesson_id}/inquiry")
 def play_inquiry(lesson_id: str, x_user_key: str = Header(default=""), response: Response = None) -> dict:
     response.headers["Cache-Control"] = "no-store"
-    """折四状态 + 立场卡包（完局门禁）。"""
+    """折四状态 + 立场卡包（全折开锁：仅审核闸门）。"""
     if settings.db_driver == "cloudbase":
         row = _published_row_or_404(lesson_id)
-        if not _user_finished(lesson_id, x_user_key):
-            raise HTTPException(403, "完局第一折后解锁深度探究")
         return {"lesson_id": row["id"], "status": row.get("inquiry_status") or "draft",
-                "finished": True, "inquiry": _project_inquiry(row.get("inquiry_json") or {})}
+                "finished": _user_finished(lesson_id, x_user_key), "inquiry": _project_inquiry(row.get("inquiry_json") or {})}
     with SessionLocal() as s:
         lesson = _published_or_404(s, lesson_id)
-        if not _user_finished(lesson_id, x_user_key):
-            raise HTTPException(403, "完局第一折后解锁深度探究")
         inquiry = lesson.inquiry_json or {}
         return {"lesson_id": lesson.id, "status": lesson.inquiry_status or "draft",
-                "finished": True, "inquiry": _project_inquiry(inquiry)}
+                "finished": _user_finished(lesson_id, x_user_key), "inquiry": _project_inquiry(inquiry)}
 
 
 @router.get("/{lesson_id}/inquiry/analyses")
@@ -317,15 +311,11 @@ def play_inquiry_analyses(lesson_id: str, x_user_key: str = Header(default=""), 
 
     if settings.db_driver == "cloudbase":
         _published_row_or_404(lesson_id)
-        if not _user_finished(lesson_id, x_user_key):
-            raise HTTPException(403, "完局第一折后解锁深度探究")
         cards = _cb_play().approved_analyses(lesson_id)
         return {"analyses": [{"card_id": c["id"], "angle": c["stance"], "title": c["claim"],
                               "created_at": c["created_at"]} for c in cards]}
     with SessionLocal() as s:
         _published_or_404(s, lesson_id)
-        if not _user_finished(lesson_id, x_user_key):
-            raise HTTPException(403, "完局第一折后解锁深度探究")
         cards = s.scalars(select(InquiryCard).where(
             InquiryCard.lesson_id == lesson_id, InquiryCard.origin == "ai",
             InquiryCard.status == "approved").order_by(InquiryCard.created_at.desc())).all()
@@ -346,8 +336,6 @@ def play_analyze_stream(lesson_id: str, angle: str, x_user_key: str = Header(def
         raise HTTPException(400, "angle 不能为空")
     if settings.db_driver == "cloudbase":
         lesson = _published_row_or_404(lesson_id)
-        if not _user_finished(lesson_id, x_user_key):
-            raise HTTPException(403, "完局第一折后解锁深度探究")
         if (lesson.get("inquiry_status") or "") != "approved" or not lesson.get("inquiry_json"):
             raise HTTPException(400, "深度探究未就绪")
         cards = lesson["inquiry_json"].get("cards", [])
@@ -355,8 +343,6 @@ def play_analyze_stream(lesson_id: str, angle: str, x_user_key: str = Header(def
     else:
         with SessionLocal() as s:
             lesson = _published_or_404(s, lesson_id)
-            if not _user_finished(lesson_id, x_user_key):
-                raise HTTPException(403, "完局第一折后解锁深度探究")
             if (lesson.inquiry_status or "") != "approved" or not lesson.inquiry_json:
                 raise HTTPException(400, "深度探究未就绪")
             cards = lesson.inquiry_json.get("cards", [])
@@ -401,8 +387,6 @@ def play_inquiry_card(card_id: str, x_user_key: str = Header(default=""), respon
         if not card or card.get("origin") != "ai" or card.get("status") != "approved":
             raise HTTPException(404, "深度观点不存在")
         row = _published_row_or_404(card["lesson_id"])
-        if not _user_finished(card["lesson_id"], x_user_key):
-            raise HTTPException(403, "完局第一折后解锁深度探究")
         cited = (card.get("evidence_json") or {}).get("cited_cards", [])
         return {"card_id": card["id"], "topic": row["topic"], "stance": card["stance"],
                 "claim": card["claim"], "content": (card.get("evidence_json") or {}).get("content", ""),
@@ -414,8 +398,6 @@ def play_inquiry_card(card_id: str, x_user_key: str = Header(default=""), respon
         if not card or card.origin != "ai" or card.status != "approved":
             raise HTTPException(404, "深度观点不存在")
         lesson = _published_or_404(s, card.lesson_id)
-        if not _user_finished(card.lesson_id, x_user_key):
-            raise HTTPException(403, "完局第一折后解锁深度探究")
         cited = (card.evidence_json or {}).get("cited_cards", [])
         return {"card_id": card.id, "topic": lesson.topic, "stance": card.stance,
                 "claim": card.claim, "content": (card.evidence_json or {}).get("content", ""),

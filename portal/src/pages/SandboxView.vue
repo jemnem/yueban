@@ -16,7 +16,7 @@ onMounted(async () => {
     err.value = e.message
   }
 })
-// 折三：完局后服务端下发的 sandbox_json（与教师端同一份 SandboxBoard，D1）
+// 折三：服务端下发的 sandbox_json（与教师端同一份 SandboxBoard，D1；全折开锁，仅审核闸门）
 const sandbox = computed(() => data.value?.folds?.sandbox || null)
 </script>
 
@@ -24,10 +24,6 @@ const sandbox = computed(() => data.value?.folds?.sandbox || null)
   <main class="page page-wide">
     <div v-if="err" class="err">{{ err }}<br /><button class="ghost" @click="router.push('/')">返回卷宗架</button></div>
     <div v-else-if="!data" class="loading">展开沙盘…</div>
-    <div v-else-if="!data.finished" class="gate">
-      <p>🔒 完局第一折（剧本杀）后，沙盘演练才会解锁。</p>
-      <button class="ghost" @click="router.push(`/play/${data.lesson_id}`)">去推演 →</button>
-    </div>
     <template v-else>
       <section class="detail-hero"><h1>{{ data.title }} · 沙盘推演</h1></section>
       <div v-if="sandbox" class="fold-view">

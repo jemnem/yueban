@@ -470,9 +470,10 @@ def test_play_data_dispatch(monkeypatch):
     body = r.json()
     assert body["finished"] is True and body["folds_available"]["content"] is True
     assert "reveal" in body["folds"] and "content" in body["folds"]
-    r_anon = c.get("/api/play/l1")  # 无 user_key 未完局：导读仍开锁直发
-    assert r_anon.status_code == 200 and "content" in r_anon.json()["folds"]
-    assert "reveal" not in r_anon.json()["folds"] and "sandbox" not in r_anon.json()["folds"]
+    r_anon = c.get("/api/play/l1")  # 无 user_key 未完局：全折开锁，approved 折照发（沙盘未 approved 仍无）
+    assert r_anon.status_code == 200
+    assert "content" in r_anon.json()["folds"] and "reveal" in r_anon.json()["folds"]
+    assert "sandbox" not in r_anon.json()["folds"]  # fixture 未配置 sandbox approved
     r404 = c.get("/api/play/nope", headers={"X-User-Key": "u1"})
     assert r404.status_code == 404  # select_lesson 返回 None
 

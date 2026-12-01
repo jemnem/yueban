@@ -125,21 +125,24 @@ def test_catalog_no_internal_fields():
     _assert_no_internal(lid_rows)
 
 
-def test_play_projection_and_deep_fold_trim():
+def test_play_projection_all_folds_open():
+    """全折开锁（运营决策）：未完局用户同样直发全部 approved 折（导读/沙盘/探究/揭底）；
+    折一仍是玩家视角白名单投影（choices 不泄内部字段），揭底数据走 reveal 折。"""
     lid = make_published()
     r = client.get(f"/api/play/{lid}", headers={"x-user-key": "anon-test-uuid"})
     assert r.status_code == 200
     data = r.json()
     assert data["finished"] is False
-    # 折一可用；折二导读开锁直发（未完局）；折三/四服务端裁剪（不只是前端置灰）
-    assert data["folds"]["script"]["acts"]
-    assert "content" in data["folds"]
-    for k in ("sandbox", "inquiry", "reveal"):
-        assert k not in data["folds"]
-    _assert_no_internal(data)
-    # 投影白名单：choices 只含 seal/label/deltas
+    for k in ("script", "reveal", "content", "sandbox", "inquiry"):
+        assert k in data["folds"]
+    # 投影白名单：choices 只含 seal/label/deltas/goto（goto：分支跳转，add-script-branch-canvas）
     act = data["folds"]["script"]["acts"][0]
-    assert set(act["choices"][0]) <= {"seal", "label", "deltas", "goto"}  # goto：分支跳转（add-script-branch-canvas）
+    assert set(act["choices"][0]) <= {"seal", "label", "deltas", "goto"}
+    _assert_no_internal(data["folds"]["script"])
+    _assert_no_internal(data["folds"]["content"])
+    _assert_no_internal(data["folds"]["sandbox"])
+    reveal = json.dumps(data["folds"]["reveal"], ensure_ascii=False)
+    assert "plausible" in reveal and "real_choice" in reveal  # 揭底直发（不再锁完局）
 
 
 def test_play_full_delivery_after_finish():
@@ -225,8 +228,7 @@ def test_play_404_for_missing_or_unpublished():
 
 def test_analyze_stream_quota_blocks_anonymous():
     """P0-2：配额闸在 LLM 调用之前（无费用攻击面）。
-    新顺序下身份门禁（published 404 / 完局 403）先于配额——匿名请求在配额前即被拒，
-    第三方拿任意 user_key 也无法烧光配额。"""
+    顺序：published 404 先于配额——匿名请求在配额前即被拒，第三方拿任意 user_key 也无法烧光配额。"""
     r = client.get("/api/play/x/inquiry/analyze/stream", params={"angle": "平民视角"})
     assert r.status_code == 404  # 课件不存在先短路，永远到不了 LLM
 
@@ -243,8 +245,9 @@ def test_entitlement_implicit_free_and_row_priority():
     # 无行 → 隐式免费放行；有行 → 按行放行；两种都 200（数据期无付费拦截）
     assert client.get(f"/api/play/{lid}", headers={"x-user-key": "no-row"}).status_code == 200
     assert client.get(f"/api/play/{lid}", headers={"x-user-key": "row-user"}).status_code == 200
-    # 行数据不泄漏到公开响应
-    _assert_no_internal(client.get(f"/api/play/{lid}", headers={"x-user-key": "row-user"}).json())
+    # 行数据不泄漏到公开响应（reveal 折合法含 plausible/real_choice，排除后断言）
+    body = client.get(f"/api/play/{lid}", headers={"x-user-key": "row-user"}).json()
+    _assert_no_internal({k: v for k, v in body["folds"].items() if k != "reveal"})
 
 
 # ---------- 4. 会话 kind 互斥 ----------

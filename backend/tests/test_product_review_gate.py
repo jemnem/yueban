@@ -140,10 +140,10 @@ def test_single_product_not_approved_does_not_block_others():
     assert r.status_code == 200
     flags = r.json()["folds_available"]
     assert flags["sandbox"] is True and flags["script"] is False  # 剧本待审不阻塞沙盘
-    # 折下发门禁：折二导读开锁直发；折三/四受"完局解锁"门禁；剧本折未 approved 也不下发
-    assert "content" in r.json()["folds"]  # 案卷导读开锁：未完局也直发
+    # 全折开锁：approved 产物直发（不要求完局）；未 approved 的剧本折仍不下发
+    assert "content" in r.json()["folds"]
+    assert "sandbox" in r.json()["folds"]
     assert "script" not in r.json()["folds"]
-    assert "sandbox" not in r.json()["folds"]
 
 
 def test_play_progress_lists_lesson_with_any_approved():
