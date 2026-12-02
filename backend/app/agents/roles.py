@@ -202,7 +202,8 @@ def deep_analysis_stream(course_name: str, angle: str, cards: list[dict], lesson
     """按用户选择的角度流式生成结构化深度分析（generator）。
     事件序列：("stage", 文案) → ("delta", 增量文本)×N → ("save", 完整数据)。
     两段式：①知乎直答深度思考（社区内容综合）②LLM 融合证据卡结构化生成。
-    输出为纯文本（首行「标题：xxx」，随后【小节】正文），引用卡号由正文回提。"""
+    输出为纯文本（首行「标题：xxx」，随后【小节】正文）；正文不出现素材文章标题，
+    以作者名/主题概括自然指代（模板约束，用户决策 2026-12-02）。"""
     import re as _re
 
     from ..tools.zhihu_client import zhida_answer
@@ -238,15 +239,8 @@ def deep_analysis_stream(course_name: str, angle: str, cards: list[dict], lesson
     m = _re.search(r"标题[:：]\s*(.+)", content.split("\n", 1)[0])
     title = (m.group(1).strip() if m else "")[:20] or f"「{angle}」视角分析"
     body = content.split("\n", 1)[1].strip() if "\n" in content else content
-    cited = []
-    for i, c in enumerate(cards):
-        # 正文以《素材标题》指代（标题前 10 字做去噪匹配）
-        key = c["title"].split(" - 知乎")[0][:10]
-        if key and key in body:
-            cited.append(i)
-    cited = sorted(set(cited))
-    cited_cards = [{**cards[i], "idx": i} for i in cited]
-    yield ("save", {"title": title, "content": body, "cited": cited, "cited_cards": cited_cards})
+    # 引用素材不再落库：正文按模板约束以作者/主题指代，save_deep_analysis 只存标题+正文
+    yield ("save", {"title": title, "content": body})
 
 
 # ---------- 采集：覆盖度检查（design D4，fail 保守方向）----------

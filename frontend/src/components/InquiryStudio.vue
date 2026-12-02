@@ -280,11 +280,13 @@ async function submitNote() {
     } else {
       const card = current.value
       noteOpen.value = false
+      busy.value = false  // 生成进度由内联进度条展示，不挂 v-loading 蒙层（用户反馈 2026-12-02）
       // 已通过观点重生成 → 新建待审卡（旧版保持客户端可见）；未通过 → 原地覆盖
       await generate(card.stance, {
         cardId: card.status === 'approved' ? undefined : card.card_id,
         feedback: text,
       })
+      return
     }
   } catch (e: any) {
     ElMessage.error(e.message)
@@ -367,17 +369,17 @@ async function submitNote() {
           <button class="is-back" type="button" @click="current = null">← 返回观点列表</button>
           <div class="is-actions">
             <template v-if="current.status === 'pending_review'">
-              <el-button size="small" :disabled="busy" @click="openNote('regen')">重新生成…</el-button>
-              <el-button size="small" type="primary" :disabled="busy" @click="onApprove">审核通过</el-button>
+              <el-button size="small" :disabled="busy || !!generatingAngle" @click="openNote('regen')">重新生成…</el-button>
+              <el-button size="small" type="primary" :disabled="busy || !!generatingAngle" @click="onApprove">审核通过</el-button>
             </template>
             <template v-else-if="current.status === 'approved'">
               <span class="is-chip ok">✓ 已通过 · 客户端可见</span>
-              <el-button size="small" :disabled="busy" @click="openNote('regen')">重新生成…</el-button>
-              <el-button size="small" :disabled="busy" @click="openNote('reject')">驳回下线…</el-button>
+              <el-button size="small" :disabled="busy || !!generatingAngle" @click="openNote('regen')">重新生成…</el-button>
+              <el-button size="small" :disabled="busy || !!generatingAngle" @click="openNote('reject')">驳回下线…</el-button>
             </template>
             <template v-else>
               <span class="is-chip bad">已驳回</span>
-              <el-button size="small" :disabled="busy" @click="openNote('regen')">重新生成…</el-button>
+              <el-button size="small" :disabled="busy || !!generatingAngle" @click="openNote('regen')">重新生成…</el-button>
             </template>
             <span class="is-more">
               <button class="is-more-btn" type="button" title="更多操作" @click.stop="articleMenu = !articleMenu">⋯</button>
