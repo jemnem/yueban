@@ -140,6 +140,7 @@ CREATE TABLE IF NOT EXISTS play_sessions (
     session_type  VARCHAR(20) NOT NULL DEFAULT 'script',  -- script/sandbox/inquiry/guide
     channel       VARCHAR(20) NOT NULL DEFAULT 'admin',   -- admin/web/micro/aiworks
     user_id       VARCHAR(32) NOT NULL DEFAULT '',        -- admin 渠道="admin"；其他=匿名 uuid
+    character_id  VARCHAR(32) NOT NULL DEFAULT '',        -- 所选角色 id（ops MVP-1），空=旧客户端/非角色局
     decision_seq  JSONB       NULL,  -- script/sandbox 决策序列（L2/L4 面板原料）
     abandon_node  VARCHAR(64) NOT NULL DEFAULT '',        -- 空 = 完局
     ending_id     VARCHAR(32) NOT NULL DEFAULT '',
@@ -152,6 +153,94 @@ CREATE TABLE IF NOT EXISTS play_sessions (
 );
 CREATE INDEX IF NOT EXISTS ix_play_sessions_lesson_id ON play_sessions (lesson_id);
 CREATE INDEX IF NOT EXISTS ix_play_sessions_lesson_user ON play_sessions (lesson_id, user_id, session_type);
+CREATE INDEX IF NOT EXISTS ix_play_sessions_lesson_char ON play_sessions (lesson_id, character_id, created_at);
+
+-- ---------- 内容运营闭环 MVP-1（spec: add-content-ops-mvp1）----------
+CREATE TABLE IF NOT EXISTS ops_rules (
+    id            SERIAL PRIMARY KEY,
+    rule_key      VARCHAR(64) NOT NULL,               -- 如 completion_rate_lag
+    rule_version  INTEGER     NOT NULL DEFAULT 1,
+    signal        VARCHAR(32) NOT NULL DEFAULT 'completion_rate',
+    params        JSONB       NOT NULL DEFAULT '{}',  -- {lesson_gap_pp, sibling_gap_pp, ...}
+    min_sample    INTEGER     NOT NULL DEFAULT 10,    -- 样本硬门槛
+    insight_type  VARCHAR(20) NOT NULL DEFAULT 'action',
+    enabled       BOOLEAN     NOT NULL DEFAULT TRUE,
+    is_current    BOOLEAN     NOT NULL DEFAULT TRUE,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT ux_ops_rules_key_version UNIQUE (rule_key, rule_version)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_ops_rules_current ON ops_rules (rule_key) WHERE is_current;
+
+CREATE TABLE IF NOT EXISTS ops_runs (
+    id               SERIAL PRIMARY KEY,
+    trigger          VARCHAR(10) NOT NULL DEFAULT 'manual',  -- auto=惰性到期 / manual=手动
+    window_start     TIMESTAMPTZ NOT NULL,
+    window_end       TIMESTAMPTZ NOT NULL,
+    window_days      INTEGER     NOT NULL DEFAULT 14,
+    status           VARCHAR(10) NOT NULL DEFAULT 'running', -- running/done/failed
+    started_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at      TIMESTAMPTZ NULL,
+    insights_created INTEGER     NOT NULL DEFAULT 0,
+    llm_calls        INTEGER     NOT NULL DEFAULT 0,
+    summary          JSONB       NULL,
+    CONSTRAINT ck_ops_runs_trigger CHECK (trigger IN ('auto','manual')),
+    CONSTRAINT ck_ops_runs_status CHECK (status IN ('running','done','failed'))
+);
+CREATE INDEX IF NOT EXISTS ix_ops_runs_started_at ON ops_runs (started_at);
+
+CREATE TABLE IF NOT EXISTS ops_insights (
+    id              SERIAL PRIMARY KEY,
+    rule_key        VARCHAR(64) NOT NULL,
+    rule_version    INTEGER     NOT NULL DEFAULT 1,
+    lesson_id       VARCHAR(32) NOT NULL REFERENCES lessons(id) ON DELETE CASCADE,
+    character_id    VARCHAR(64) NOT NULL DEFAULT '',
+    insight_type    VARCHAR(20) NOT NULL DEFAULT 'action',  -- action/observation
+    window_start    TIMESTAMPTZ NOT NULL,
+    window_end      TIMESTAMPTZ NOT NULL,
+    window_days     INTEGER     NOT NULL DEFAULT 14,
+    evidence        JSONB       NOT NULL DEFAULT '{}',
+    llm_card        JSONB       NULL,  -- {title,diagnosis,revision_brief,expected_effect}
+    llm_used        BOOLEAN     NOT NULL DEFAULT FALSE,
+    status          VARCHAR(20) NOT NULL DEFAULT 'pending',
+    rejected_reason TEXT        NOT NULL DEFAULT '',
+    rejected_at     TIMESTAMPTZ NULL,  -- 14 天冷却基准
+    run_id          INTEGER     NULL REFERENCES ops_runs(id) ON DELETE SET NULL,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    archived_at     TIMESTAMPTZ NULL,
+    CONSTRAINT ck_ops_insights_type CHECK (insight_type IN ('action','observation')),
+    CONSTRAINT ck_ops_insights_status CHECK (status IN ('pending','adopted','rejected','archived'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_ops_insights_active
+    ON ops_insights (rule_key, lesson_id, character_id) WHERE status IN ('pending','adopted');
+CREATE INDEX IF NOT EXISTS ix_ops_insights_status ON ops_insights (status);
+CREATE INDEX IF NOT EXISTS ix_ops_insights_lesson_id ON ops_insights (lesson_id);
+
+CREATE TABLE IF NOT EXISTS ops_actions (
+    id             SERIAL PRIMARY KEY,
+    insight_id     INTEGER     NOT NULL UNIQUE REFERENCES ops_insights(id) ON DELETE CASCADE,
+    lesson_id      VARCHAR(32) NOT NULL REFERENCES lessons(id) ON DELETE CASCADE,
+    character_id   VARCHAR(64) NOT NULL DEFAULT '',
+    product        VARCHAR(20) NOT NULL DEFAULT 'script',
+    revision_brief TEXT        NOT NULL DEFAULT '',  -- 修订指令 = 管线 feedback
+    status         VARCHAR(20) NOT NULL DEFAULT 'generating',
+    review_round   INTEGER     NOT NULL DEFAULT 0,
+    published_at   TIMESTAMPTZ NULL,
+    verify_at      TIMESTAMPTZ NULL,  -- 上架 +14 天
+    baseline_rate  FLOAT       NOT NULL DEFAULT 0,
+    receipt        JSONB       NULL,
+    error          TEXT        NOT NULL DEFAULT '',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT ck_ops_actions_product CHECK (product IN ('script')),
+    CONSTRAINT ck_ops_actions_status
+        CHECK (status IN ('generating','reviewing','published','done_valid','done_invalid','failed','abandoned'))
+);
+
+ALTER TABLE ops_rules ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ops_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ops_insights ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ops_actions ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE lessons ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sources ENABLE ROW LEVEL SECURITY;

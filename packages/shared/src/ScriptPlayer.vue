@@ -14,6 +14,7 @@ const emit = defineEmits<{
     decisions: { no: number; title: string }[]
   }): void
   (e: 'progress', actNo: number): void
+  (e: 'character', id: string): void  // 选角/重开时暴露当前角色 id（埋点上报用；重开为空串）
 }>()
 
 const phase = ref<'role' | 'act' | 'verdict' | 'ending'>('role')
@@ -41,6 +42,7 @@ function pickChar(id: string) {
   phase.value = 'act'
   actNo.value = 1
   curAct.value = myActs.value[0] || null
+  emit('character', id)
   emit('progress', 1)
 }
 
@@ -86,6 +88,7 @@ function finish(e: ScriptEnding | null) {
 function restart() {
   phase.value = 'role'
   charId.value = ''
+  emit('character', '')
   fate.value = 50
   pickedIdx.value = -1
   pending.value = null

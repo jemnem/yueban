@@ -22,6 +22,7 @@ from .api.settings import router as settings_router
 from .api.catalog import router as catalog_router
 from .api.play import router as play_router
 from .api.oauth import router as oauth_router
+from .api.ops import router as ops_router  # 运营中心（ops-mvp1）
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -82,6 +83,8 @@ app.include_router(catalog_router)
 app.include_router(play_router)
 # 知乎 OAuth（P1 功能位）：start/callback/logout 公开（spec: zhihu-oauth）
 app.include_router(oauth_router)
+# 运营中心（ops-mvp1）：洞察运行/采纳动作链，挂管理墙（运营域仅 SQLA 轨）
+app.include_router(ops_router, prefix="/api/ops", dependencies=[Depends(require_admin)])
 
 
 @app.get("/healthz", include_in_schema=False)

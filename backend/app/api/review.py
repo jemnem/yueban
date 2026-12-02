@@ -8,6 +8,7 @@ POST /api/review/{lesson_id}/{product}/reject      草稿留档意见 → 以意
 cloudbase 驱动：approve/withdraw 走 RPC/条件更新（完整迁移）；reject/regenerate
 的派发依赖 pipeline（B5），统一 503 守卫。"""
 from datetime import timedelta
+import logging
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Response
 from pydantic import BaseModel
@@ -466,6 +467,12 @@ def review_approve(lesson_id: str, product: str) -> dict:
         else:
             raise HTTPException(400, f"{product} 无可审核内容")
         s.commit()
+        if product == "script":  # ops-mvp1 上架钩子：剧本过审 → 修订任务置 published（+14 天回看）
+            try:
+                from ..ops.actions import on_script_approved
+                on_script_approved(s, lesson_id)
+            except Exception:  # 钩子失败不影响过审主流程（内容已过审，不能返回 500）
+                logging.getLogger(__name__).exception("ops on_script_approved 失败 lesson=%s", lesson_id)
         return {"lesson_id": lesson.id, "product": product,
                 "status": "approved", "approved_at": utcnow()}
 
@@ -502,6 +509,12 @@ def review_reject(lesson_id: str, product: str, body: RejectBody,
                                status="pending_review", feedback_note=note))
         s.commit()
         lesson_id_str = lesson.id
+        if product == "script":  # ops-mvp1 打回钩子：累加修订任务 review_round（>2 → failed）
+            try:
+                from ..ops.actions import on_script_rejected
+                on_script_rejected(s, lesson_id)
+            except Exception:  # 钩子失败不影响打回主流程
+                logging.getLogger(__name__).exception("ops on_script_rejected 失败 lesson=%s", lesson_id)
 
     engine = _dispatch_regen(background_tasks, lesson_id, product, note)
     return {"lesson_id": lesson_id_str, "product": product,

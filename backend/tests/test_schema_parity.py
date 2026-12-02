@@ -15,7 +15,7 @@ from scripts.check_schema_parity import compare, parse_sql_migrations, parse_sql
 def test_dual_track_schema_parity():
     sqla = parse_sqla_models()
     cb = parse_sql_migrations()
-    assert len(sqla) == len(cb) == 13, f"表数量不一致: SQLA={len(sqla)} CB={len(cb)}"
+    assert len(sqla) == len(cb) == 17, f"表数量不一致: SQLA={len(sqla)} CB={len(cb)}"
     errors, _ = compare(sqla, cb)
     assert not errors, f"双轨漂移 {len(errors)} 处（先跑 scripts/check_schema_parity.py 看明细）:\n" + "\n".join(errors)
 

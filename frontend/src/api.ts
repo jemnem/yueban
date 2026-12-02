@@ -457,3 +457,163 @@ export async function regenerateAllProducts(lessonId: string, note: string, prod
   if (!r.ok) throw new Error(await errDetail(r))
   return r.json() as Promise<{ dispatched: string[]; skipped: { product: string; reason: string }[] }>
 }
+
+// ---------- 运营中心（ops-mvp1） ----------
+export interface OpsEvidence {
+  lesson_rate: number
+  median?: number
+  lesson_n: number
+  char_rate?: number
+  char_n?: number
+  char_finished?: number
+  siblings?: { id: string; name: string; rate: number; n: number }[]
+  gap_pp?: number
+  window: { start: string; end: string; days: number }
+  first_attempt: boolean
+  verified_finished: number
+}
+
+export interface OpsInsight {
+  id: number
+  rule_key: string
+  lesson_id: string
+  lesson_topic: string
+  character_id: string
+  insight_type: 'action' | 'observation'
+  window_days: number
+  evidence: OpsEvidence
+  llm_card: { title: string; diagnosis: string; revision_brief: string; expected_effect: string } | null
+  llm_used: boolean
+  status: 'pending' | 'adopted' | 'rejected' | 'archived'
+  rejected_reason: string
+  created_at: string
+}
+
+export interface OpsReceipt {
+  baseline_rate: number
+  current_rate: number
+  delta_pp: number
+  n: number
+  window_days: number
+  verdict: 'valid' | 'invalid'
+  computed_at: string
+}
+
+export interface OpsAction {
+  id: number
+  insight_id: number
+  lesson_id: string
+  lesson_topic: string
+  character_id: string
+  character_name: string  // 剧本内角色中文名（后端 _char_names 映射；缺失回退 character_id）
+  product: string
+  revision_brief: string
+  status: 'generating' | 'reviewing' | 'published' | 'done_valid' | 'done_invalid' | 'failed' | 'abandoned'
+  review_round: number
+  published_at: string | null
+  verify_at: string | null
+  baseline_rate: number
+  receipt: OpsReceipt | null
+  error: string
+  created_at: string
+}
+
+export interface OpsOverview {
+  last_run: { id: number; trigger: string; status: string; window_days: number
+              started_at: string; finished_at: string | null
+              insights_created: number; llm_calls: number } | null
+  auto_due: boolean
+  counts: { pending: number; adopted: number; rejected: number; archived: number }
+  active_actions: number
+}
+
+export async function getOpsOverview() {
+  const r = await req('/api/ops/overview')
+  if (!r.ok) throw new Error(await errDetail(r))
+  return r.json() as Promise<OpsOverview>
+}
+
+export async function runOpsInsights(body: { trigger: 'auto' | 'manual'; window_days?: number;
+                                              window_start?: string; window_end?: string }) {
+  const r = await req('/api/ops/run', { method: 'POST', headers: H, body: JSON.stringify(body) })
+  if (!r.ok) throw new Error(await errDetail(r))
+  return r.json() as Promise<{ run_id: number; insights_created: number; llm_calls: number;
+                                window_days: number; lessons_scanned: number; notes: string[] }>
+}
+
+export async function listOpsInsights(status: 'pending' | 'rejected') {
+  const r = await req(`/api/ops/insights?status=${status}`)
+  if (!r.ok) throw new Error(await errDetail(r))
+  return r.json() as Promise<OpsInsight[]>
+}
+
+export const adoptOpsInsight = (id: number) =>
+  req(`/api/ops/insights/${id}/adopt`, { method: 'POST' })
+
+export async function rejectOpsInsight(id: number, reason: string) {
+  const r = await req(`/api/ops/insights/${id}/reject`, { method: 'POST', headers: H, body: JSON.stringify({ reason }) })
+  if (!r.ok) throw new Error(await errDetail(r))
+  return r.json()
+}
+
+export async function dismissOpsInsight(id: number) {
+  const r = await req(`/api/ops/insights/${id}/dismiss`, { method: 'POST' })
+  if (!r.ok) throw new Error(await errDetail(r))
+  return r.json()
+}
+
+// 删除洞察卡（pending/rejected 可删；adopted 挂有任务卡 → 409）
+export async function deleteOpsInsight(id: number) {
+  const r = await req(`/api/ops/insights/${id}`, { method: 'DELETE' })
+  if (!r.ok) throw new Error(await errDetail(r))
+  return r.json()
+}
+
+export async function listOpsActions() {
+  const r = await req('/api/ops/actions')
+  if (!r.ok) throw new Error(await errDetail(r))
+  return r.json() as Promise<OpsAction[]>
+}
+
+export const retryOpsAction = (id: number) =>
+  req(`/api/ops/actions/${id}/retry`, { method: 'POST' })
+
+export const abandonOpsAction = (id: number) =>
+  req(`/api/ops/actions/${id}/abandon`, { method: 'POST' })
+
+// 数据看板（原型 pane-board）：只呈现原始数据，不做判断
+export interface OpsBoardChar {
+  id: string
+  name: string
+  n: number
+  finished: number
+  rate: number
+  low_sample: boolean
+}
+
+export interface OpsBoardRow {
+  lesson_id: string
+  topic: string
+  script_opens: number
+  script_finished: number
+  script_rate: number
+  chars: OpsBoardChar[]
+  guide_opens: number
+  sandbox_opens: number
+  inquiry_opens: number
+}
+
+export interface OpsBoard {
+  window: { start: string; end: string; days: number }
+  min_sample: number
+  lessons: OpsBoardRow[]
+}
+
+export async function fetchOpsBoard(body: { days?: number; window_start?: string; window_end?: string }) {
+  const q = body.window_start
+    ? `window_start=${encodeURIComponent(body.window_start)}&window_end=${encodeURIComponent(body.window_end ?? '')}`
+    : `days=${body.days ?? 7}`
+  const r = await req(`/api/ops/board?${q}`)
+  if (!r.ok) throw new Error(await errDetail(r))
+  return r.json() as Promise<OpsBoard>
+}

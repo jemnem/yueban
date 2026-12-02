@@ -83,6 +83,18 @@ def test_route_table():
         ("GET", "/api/play/{lesson_id}/inquiry/analyses"),
         ("GET", "/api/play/{lesson_id}/inquiry/analyze/stream"),
         ("GET", "/api/play/inquiry/cards/{card_id}"),
+        # 运营中心（ops.py，ops-mvp1）
+        ("GET", "/api/ops/overview"),
+        ("GET", "/api/ops/board"),
+        ("POST", "/api/ops/run"),
+        ("GET", "/api/ops/insights"),
+        ("DELETE", "/api/ops/insights/{insight_id}"),
+        ("POST", "/api/ops/insights/{insight_id}/adopt"),
+        ("POST", "/api/ops/insights/{insight_id}/reject"),
+        ("POST", "/api/ops/insights/{insight_id}/dismiss"),
+        ("GET", "/api/ops/actions"),
+        ("POST", "/api/ops/actions/{action_id}/retry"),
+        ("POST", "/api/ops/actions/{action_id}/abandon"),
     }
     actual = _routes()
     assert actual == expected, (

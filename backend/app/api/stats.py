@@ -30,6 +30,7 @@ class SessionPayload(BaseModel):
     session_type: str = Field(max_length=20)
     channel: str = Field(max_length=20)
     user_id: str = Field(default="", max_length=32)
+    character_id: str = Field(default="", max_length=32)  # 剧本杀选角（ops-mvp1 角色完局率维度；旧客户端缺省为空，仅影响角色级统计）
     decision_seq: list[dict] = Field(default_factory=list, max_length=100)  # 长度上限 100（spec）
     abandon_node: str = Field(default="", max_length=64)
     ending_id: str = Field(default="", max_length=32)
@@ -89,6 +90,7 @@ def post_session(p: SessionPayload):
             "session_type": p.session_type,
             "channel": p.channel,
             "user_id": p.user_id[:32],
+            "character_id": p.character_id[:32],
             "decision_seq": ([] if p.session_type in ("inquiry", "guide")
                              else _clean_decision(p.decision_seq, p.session_type)),
             "abandon_node": p.abandon_node[:64],
@@ -136,6 +138,7 @@ def post_session(p: SessionPayload):
             session_type=p.session_type,
             channel=p.channel,
             user_id=p.user_id[:32],
+            character_id=p.character_id[:32],
             decision_seq=[] if p.session_type in ("inquiry", "guide") else _clean_decision(p.decision_seq, p.session_type),  # 探究/导读无决策序列
             abandon_node=p.abandon_node[:64],
             ending_id=p.ending_id[:32],
@@ -163,6 +166,7 @@ def _session_row(r) -> dict:
         return {**r, "created_at": ca}
     return {"lesson_id": r.lesson_id, "session_type": r.session_type,
             "channel": r.channel, "user_id": r.user_id,
+            "character_id": getattr(r, "character_id", "") or "",
             "abandon_node": r.abandon_node or "", "ending_id": r.ending_id or "",
             "share_clicked": bool(r.share_clicked),
             "dwell_total_ms": r.dwell_total_ms or 0,

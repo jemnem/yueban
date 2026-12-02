@@ -36,7 +36,7 @@ async function logout() {
         <nav class="nav">
           <router-link to="/" :data-on="isCreate ? '' : undefined">创作</router-link>
           <router-link to="/lessons" :data-on="isLibrary ? '' : undefined">课件库</router-link>
-          <router-link to="/stats" :data-on="route.path === '/stats' ? '' : undefined">数据看板</router-link>
+          <router-link to="/ops-center" :data-on="route.path === '/ops-center' ? '' : undefined">运营中心</router-link>
           <router-link to="/settings" :data-on="route.path === '/settings' ? '' : undefined">系统配置</router-link>
           <a class="logout" @click="logout">退出</a>
         </nav>

@@ -7,6 +7,8 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import func, select, update
 
+import logging
+
 from ..config import settings
 from ..db import SessionLocal
 from ..models import GenerationTask, Lesson, Source
@@ -204,16 +206,31 @@ def review_script(lesson_id: str, body: ReviewBody, background_tasks: Background
             if body.action == "approve":
                 approve_draft(s, lesson, "script")
                 s.commit()
+                try:
+                    from ..ops.actions import on_script_approved
+                    on_script_approved(s, lesson_id)  # ops-mvp1 上架钩子（无对应任务时静默）
+                except Exception:  # 钩子失败不影响过审主流程
+                    logging.getLogger(__name__).exception("ops on_script_approved 失败 lesson=%s", lesson_id)
                 return {"status": "approved"}
             # reject：已打回过一次 → failed（封顶）；否则草稿留档意见并后台重跑
             if (draft.draft_json or {}).get("review_rejected"):
                 lesson.script_status = "failed"
                 reject_draft(s, lesson, "script", body.note or "审核未通过，请整改")
                 s.commit()
+                try:
+                    from ..ops.actions import on_script_rejected
+                    on_script_rejected(s, lesson_id)  # ops-mvp1 打回钩子（累加轮次）
+                except Exception:
+                    logging.getLogger(__name__).exception("ops on_script_rejected 失败 lesson=%s", lesson_id)
                 return {"status": "failed"}
             reject_draft(s, lesson, "script", body.note or "审核未通过，请整改")
             lesson.script_status = "generating"
             s.commit()
+            try:
+                from ..ops.actions import on_script_rejected
+                on_script_rejected(s, lesson_id)  # ops-mvp1 打回钩子（累加轮次）
+            except Exception:
+                logging.getLogger(__name__).exception("ops on_script_rejected 失败 lesson=%s", lesson_id)
 
     def job():
         try:

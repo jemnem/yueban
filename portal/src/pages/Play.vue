@@ -4,7 +4,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ScriptPlayer } from '@xueban/shared'
-import { abandonSession, endSession, startSession } from '@xueban/shared'
+import { abandonSession, endSession, setCharacter, startSession } from '@xueban/shared'
 import type { ScriptEnding } from '@xueban/shared'
 import { getPlay } from '../api'
 import { setLastEnding } from '../session'
@@ -48,6 +48,7 @@ function onEnd(p: {
   <main class="play-wrap">
     <div v-if="err" class="err">{{ err }}<br /><button class="ghost" @click="router.push('/')">返回卷宗架</button></div>
     <div v-else-if="!script" class="loading">入局准备…</div>
-    <ScriptPlayer v-else :script="script" @end="onEnd" @progress="(n) => (actNo = n)" />
+    <ScriptPlayer v-else :script="script" @end="onEnd" @progress="(n) => (actNo = n)"
+      @character="(id: string) => setCharacter(id)" />
   </main>
 </template>

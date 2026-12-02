@@ -2,7 +2,7 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -225,12 +225,17 @@ class PlaySession(Base):
         CheckConstraint("channel IN ('admin','web','micro','aiworks')", name="ck_play_sessions_channel"),
         # 热查询复合索引：_user_finished 解锁判定 + 用户维度统计（每次门户 play 请求都走）
         Index("ix_play_sessions_lesson_user", "lesson_id", "user_id", "session_type"),
+        # 角色完局率聚合（ops MVP-1）：按课题 × 角色 × 时间取窗口内最早一局
+        Index("ix_play_sessions_lesson_char", "lesson_id", "character_id", "created_at"),
     )
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     lesson_id: Mapped[str] = mapped_column(ForeignKey("lessons.id", ondelete="CASCADE"), index=True)
     session_type: Mapped[str] = mapped_column(String(20), default="script")  # script/sandbox/inquiry/guide
     channel: Mapped[str] = mapped_column(String(20), default="admin")  # admin/web/micro/aiworks
     user_id: Mapped[str] = mapped_column(String(32), default="")  # admin 渠道="admin"；其他=匿名 uuid
+    # 所选角色 id（spec: add-content-ops-mvp1 D1）：ScriptPlayer 选角后由 beacon 随本局上报；
+    # 空串 = 旧客户端未升级或非剧本局，只参与课题级统计、不参与角色级统计
+    character_id: Mapped[str] = mapped_column(String(32), default="")
     decision_seq: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     # script: [{act_no, choice_idx, dwell_ms}]；sandbox: [{node_id, opt_idx, dwell_ms}]
     # 先存不算：L2 上包分布 / L4 面板的原料（V0.2 玩家量起来再开指标）
@@ -242,3 +247,106 @@ class PlaySession(Base):
     # 折二/三/四解锁只认 verified=True 的行（api/nonces.py 校验，落库时定谳）
     verified: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ---------- 内容运营闭环 MVP-1（spec: add-content-ops-mvp1，design D3）----------
+
+
+class OpsRule(Base):
+    """规则即数据（版本化）：判定过程确定性、可回放；同一 rule_key 只有一个 current 版本"""
+    __tablename__ = "ops_rules"
+    __table_args__ = (
+        UniqueConstraint("rule_key", "rule_version", name="ux_ops_rules_key_version"),
+        Index("ux_ops_rules_current", "rule_key", unique=True,
+              postgresql_where=text("is_current")),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    rule_key: Mapped[str] = mapped_column(String(64))  # 如 completion_rate_lag
+    rule_version: Mapped[int] = mapped_column(Integer, default=1)
+    signal: Mapped[str] = mapped_column(String(32), default="completion_rate")  # 信号类型
+    params: Mapped[dict] = mapped_column(JSONB, default=dict)  # {lesson_gap_pp, sibling_gap_pp, ...}
+    min_sample: Mapped[int] = mapped_column(Integer, default=10)  # 样本硬门槛
+    insight_type: Mapped[str] = mapped_column(String(20), default="action")  # action/observation
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_current: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class OpsRun(Base):
+    """洞察运行记录：支撑「上次运行」「每自然日自动 1 次」限频与运行统计（零命中运行也有落点）"""
+    __tablename__ = "ops_runs"
+    __table_args__ = (
+        CheckConstraint("trigger IN ('auto','manual')", name="ck_ops_runs_trigger"),
+        CheckConstraint("status IN ('running','done','failed')", name="ck_ops_runs_status"),
+        Index("ix_ops_runs_started_at", "started_at"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trigger: Mapped[str] = mapped_column(String(10), default="manual")  # auto=惰性到期 / manual=手动
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    window_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    window_days: Mapped[int] = mapped_column(Integer, default=14)
+    status: Mapped[str] = mapped_column(String(10), default="running")  # running/done/failed
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    insights_created: Mapped[int] = mapped_column(Integer, default=0)
+    llm_calls: Mapped[int] = mapped_column(Integer, default=0)
+    summary: Mapped[dict | None] = mapped_column(JSONB, nullable=True)  # {notes: [...], lessons_scanned: n}
+
+
+class OpsInsight(Base):
+    """洞察卡：身份键 = rule_key + lesson_id + character_id；
+    活跃态（pending/adopted）同键唯一（部分唯一索引），去重三态由此判定"""
+    __tablename__ = "ops_insights"
+    __table_args__ = (
+        CheckConstraint("insight_type IN ('action','observation')", name="ck_ops_insights_type"),
+        CheckConstraint("status IN ('pending','adopted','rejected','archived')", name="ck_ops_insights_status"),
+        Index("ux_ops_insights_active", "rule_key", "lesson_id", "character_id", unique=True,
+              postgresql_where=text("status IN ('pending','adopted')")),
+        Index("ix_ops_insights_status", "status"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    rule_key: Mapped[str] = mapped_column(String(64))
+    rule_version: Mapped[int] = mapped_column(Integer, default=1)
+    lesson_id: Mapped[str] = mapped_column(ForeignKey("lessons.id", ondelete="CASCADE"), index=True)
+    character_id: Mapped[str] = mapped_column(String(64), default="")  # 剧本 characters[].id
+    insight_type: Mapped[str] = mapped_column(String(20), default="action")  # action=行动卡 / observation=观察卡
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    window_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    window_days: Mapped[int] = mapped_column(Integer, default=14)
+    # 证据快照：lesson_rate/median/lesson_n/char_rate/char_n/char_finished/siblings[]/window/first_attempt/verified_finished
+    evidence: Mapped[dict] = mapped_column(JSONB, default=dict)
+    llm_card: Mapped[dict | None] = mapped_column(JSONB, nullable=True)  # {title,diagnosis,revision_brief,expected_effect}
+    llm_used: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending/adopted/rejected/archived
+    rejected_reason: Mapped[str] = mapped_column(Text, default="")  # 驳回理由（必填，参与规则复盘）
+    rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # 驳回时间（记录用，无冷却逻辑）
+    run_id: Mapped[int | None] = mapped_column(ForeignKey("ops_runs.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class OpsAction(Base):
+    """修订任务（采纳后跟踪，与洞察一对一）：状态机见 design D7"""
+    __tablename__ = "ops_actions"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('generating','reviewing','published','done_valid','done_invalid','failed','abandoned')",
+            name="ck_ops_actions_status"),
+        CheckConstraint("product IN ('script')", name="ck_ops_actions_product"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    insight_id: Mapped[int] = mapped_column(ForeignKey("ops_insights.id", ondelete="CASCADE"), unique=True)
+    lesson_id: Mapped[str] = mapped_column(ForeignKey("lessons.id", ondelete="CASCADE"), index=True)
+    character_id: Mapped[str] = mapped_column(String(64), default="")
+    product: Mapped[str] = mapped_column(String(20), default="script")  # MVP 只有角色剧本修订
+    revision_brief: Mapped[str] = mapped_column(Text, default="")  # 修订指令 = 管线 feedback
+    status: Mapped[str] = mapped_column(String(20), default="generating")
+    review_round: Mapped[int] = mapped_column(Integer, default=0)  # 产物页打回轮次（≤2）
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    verify_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # 上架 +14 天
+    baseline_rate: Mapped[float] = mapped_column(Float, default=0.0)  # 采纳时角色完局率（百分数）
+    receipt: Mapped[dict | None] = mapped_column(JSONB, nullable=True)  # {baseline_rate,current_rate,delta_pp,...}
+    error: Mapped[str] = mapped_column(Text, default="")  # 生成失败原因（管线 error 透传）
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -81,6 +81,20 @@ def test_decision_items_whitelist_filtered():
         assert row.decision_seq == [{"act_no": 2, "choice_idx": 1, "dwell_ms": 800}]
 
 
+def test_session_character_id_persisted():
+    # ops-mvp1 角色维度：含 character_id 落库；缺字段默认空串（旧客户端兼容，课题级统计不受影响）
+    lid = _lesson()
+    _post(lesson_id=lid, character_id="char-b", abandon_node="2")
+    _post(lesson_id=lid)  # 不带 character_id
+    with SessionLocal() as s:
+        chars = sorted(r.character_id for r in s.query(PlaySession).all())
+        assert chars == ["", "char-b"]
+    h = {"Authorization": f"Bearer {_login()}"}
+    d = client.get("/api/stats/dashboard", params={"lesson_id": lid}, headers=h).json()
+    # 缺字段行不进角色级统计，但课题级完局率口径不变：2 局 1 完局
+    assert d["opening"] == 2 and d["finished"] == 1 and d["completion_rate"] == 0.5
+
+
 def test_dashboard_no_token_401():
     assert client.get("/api/stats/dashboard").status_code == 401
 

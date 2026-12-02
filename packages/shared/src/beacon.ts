@@ -8,6 +8,7 @@ const API_BASE: string = import.meta.env.VITE_API_BASE ?? ''
 let cur = {
   lessonId: '',
   type: '' as 'script' | 'sandbox',
+  character: '',      // 剧本杀选角 id（ops-mvp1 角色完局率维度；未选角为空）
   decisions: [] as Record<string, unknown>[],
   startedAt: 0,       // 本局开始时间戳
   nodeEnterAt: 0,     // 进入当前幕/节点的时间戳（算 dwell）
@@ -40,12 +41,18 @@ function send(payload: Record<string, unknown>) {
 }
 
 function base() {
-  return { lesson_id: cur.lessonId, session_type: cur.type, channel: getChannel(), user_id: getUserId() }
+  return { lesson_id: cur.lessonId, session_type: cur.type, channel: getChannel(), user_id: getUserId(), character_id: cur.character }
 }
 
 // 开局：type='script'|'sandbox'
 export function startSession(type: 'script' | 'sandbox', lessonId: string) {
-  cur = { lessonId, type, decisions: [], startedAt: Date.now(), nodeEnterAt: Date.now(), ended: false }
+  cur = { lessonId, type, character: '', decisions: [], startedAt: Date.now(), nodeEnterAt: Date.now(), ended: false }
+}
+
+// 选角：剧本杀开局后调用（弃坑局也能带上角色；startSession 不依赖它）
+export function setCharacter(id: string) {
+  if (cur.ended) return
+  cur.character = id
 }
 
 // 每次选择：node=act_no(剧本杀) 或 node_id(沙盘)，dwellMs=在该幕/节点的停留
