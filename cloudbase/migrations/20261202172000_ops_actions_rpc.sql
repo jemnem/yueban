@@ -1,29 +1,32 @@
 -- ops-mvp1 动作链 RPC（spec: add-ops-cloudbase-track）：
 -- 网关无跨语句事务，「归档让位 + 插卡」「采纳 + 落任务」「放弃 + 回 pending」「打回累轮」
 -- 均为多步写，下沉数据库函数保证原子性（先例：pipeline_stage_upsert / approve_product）。
--- 全部幂等（CREATE OR REPLACE），可重复执行；表结构沿用 20261202150000_ops_mvp1_tables.sql。
+-- 全部幂等（CREATE OR REPLACE），可重复执行；表结构沿用 20261202150000_ops_mvp_tables.sql。
 --
--- 云上执行说明：在 CloudBase 控制台（或 cloudbase 轨部署脚本）对目标环境按时间戳顺序
--- 先执行 20261202150000_ops_mvp1_tables.sql（建表），再执行本文件（建 RPC）。
--- 依赖：ops_rules / ops_runs / ops_insights / ops_actions 四表已存在。
+-- 书写与排查注记：20261202160000 / 20261202171000 两版云端 stmt#0 报 syntax error near ">"，
+-- 真因是 ops_emit_insight 里 GET DIAGNOSTICS v = ROW_COUNT > 0（RHS 只能是诊断项，不能是表达式），
+-- 已改为先取 v_rowcount = ROW_COUNT 再比较；本地 docker PG 验证 4 函数 CREATE FUNCTION 通过。
 
--- 归档命中的活跃卡 + 插入新 pending 卡（部分唯一索引 ux_ops_insights_active 保证每键一张活跃卡）
+-- 归档命中的活跃卡 + 插入新 pending 卡
+-- 返回 {"id": 新卡 id, "archived": 是否归档了旧活跃卡}
+-- 部分唯一索引 ux_ops_insights_active 保证每键一张活跃卡
 CREATE OR REPLACE FUNCTION public.ops_emit_insight(
     p_rule_key TEXT, p_rule_version INT, p_lesson_id TEXT, p_character_id TEXT,
     p_insight_type TEXT, p_window_start TIMESTAMPTZ, p_window_end TIMESTAMPTZ,
     p_window_days INT, p_evidence JSONB, p_llm_card JSONB, p_llm_used BOOLEAN,
     p_run_id INT
-) RETURNS JSONB  -- {"id": 新卡 id, "archived": 是否归档了旧活跃卡}
-LANGUAGE plpgsql AS $$
+) RETURNS JSONB AS $$
 DECLARE
     v_archived BOOLEAN := FALSE;
     v_new_id INT;
+    v_rowcount BIGINT;
 BEGIN
     UPDATE public.ops_insights
        SET status = 'archived', archived_at = now(), updated_at = now()
      WHERE rule_key = p_rule_key AND lesson_id = p_lesson_id AND character_id = p_character_id
        AND status IN ('pending', 'adopted');
-    GET DIAGNOSTICS v_archived = ROW_COUNT > 0;
+    GET DIAGNOSTICS v_rowcount = ROW_COUNT;
+    v_archived := v_rowcount > 0;
     INSERT INTO public.ops_insights
         (rule_key, rule_version, lesson_id, character_id, insight_type,
          window_start, window_end, window_days, evidence, llm_card, llm_used, status, run_id)
@@ -33,13 +36,13 @@ BEGIN
          p_llm_card, COALESCE(p_llm_used, FALSE), 'pending', p_run_id)
     RETURNING id INTO v_new_id;
     RETURN jsonb_build_object('id', v_new_id, 'archived', v_archived);
-END;$$;
+END; $$ LANGUAGE plpgsql;
 
--- 采纳：校验 + 插 generating 任务 + 洞察置 adopted（单事务）；业务错误 RAISE 由存储层映射 409
+-- 采纳：校验 + 插 generating 任务 + 洞察置 adopted（单事务）
+-- 业务错误 RAISE 由存储层映射 409；返回新任务 id
 CREATE OR REPLACE FUNCTION public.ops_adopt_insight(
     p_insight_id INT, p_revision_brief TEXT, p_baseline_rate DOUBLE PRECISION, p_now TIMESTAMPTZ
-) RETURNS INT  -- 新任务 id
-LANGUAGE plpgsql AS $$
+) RETURNS INT AS $$
 DECLARE
     v_insight public.ops_insights%ROWTYPE;
     v_action_id INT;
@@ -69,12 +72,11 @@ BEGIN
          p_revision_brief, 'generating', p_baseline_rate, p_now, p_now)
     RETURNING id INTO v_action_id;
     RETURN v_action_id;
-END;$$;
+END; $$ LANGUAGE plpgsql;
 
 -- 放弃：任务置 abandoned；洞察在 adopted/archived 且无其他活跃卡占位时回 pending（防孤儿卡）
 CREATE OR REPLACE FUNCTION public.ops_abandon_action(p_action_id INT, p_now TIMESTAMPTZ)
-RETURNS TEXT
-LANGUAGE plpgsql AS $$
+RETURNS TEXT AS $$
 DECLARE
     v_action public.ops_actions%ROWTYPE;
     v_insight public.ops_insights%ROWTYPE;
@@ -102,12 +104,12 @@ BEGIN
         END IF;
     END IF;
     RETURN 'abandoned';
-END;$$;
+END; $$ LANGUAGE plpgsql;
 
--- 打回钩子：最新 reviewing 任务 review_round+1（>2 → failed）；无对应任务静默返回空串
+-- 打回钩子：最新 reviewing 任务 review_round+1（>2 → failed）
+-- 无对应任务静默返回空串；返回 'reviewing' | 'failed' | ''
 CREATE OR REPLACE FUNCTION public.ops_bump_review_round(p_lesson_id TEXT, p_now TIMESTAMPTZ)
-RETURNS TEXT  -- 'reviewing' | 'failed' | ''
-LANGUAGE plpgsql AS $$
+RETURNS TEXT AS $$
 DECLARE
     v_action_id INT;
     v_round INT;
@@ -130,4 +132,4 @@ BEGIN
         RETURN 'failed';
     END IF;
     RETURN 'reviewing';
-END;$$;
+END; $$ LANGUAGE plpgsql;
