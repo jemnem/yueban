@@ -218,6 +218,7 @@ def get_inquiry_card(card_id: str):
                 "claim": card["claim"],
                 "content": (card.get("evidence_json") or {}).get("content", ""),
                 "evidences": ev, "hints": (card.get("evidence_json") or {}).get("hints", []),
+                "regen_feedback": (card.get("evidence_json") or {}).get("regen_feedback", ""),
                 "created_at": card.get("created_at"), "origin": card["origin"],
                 "status": card["status"], "feedback_note": card.get("feedback_note"),
                 "decided_at": card.get("decided_at")}
@@ -236,7 +237,9 @@ def get_inquiry_card(card_id: str):
                        "authority_level": src.authority_level if src else 0})
         return {"card_id": card.id, "topic": lesson.topic if lesson else "", "student_name": card.student_name,
                 "stance": card.stance, "claim": card.claim, "content": card.evidence_json.get("content", ""),
-                "evidences": ev, "hints": card.evidence_json.get("hints", []), "created_at": card.created_at,
+                "evidences": ev, "hints": card.evidence_json.get("hints", []),
+                "regen_feedback": card.evidence_json.get("regen_feedback", ""),
+                "created_at": card.created_at,
                 "origin": card.origin, "status": card.status,
                 "feedback_note": card.feedback_note, "decided_at": card.decided_at}
 
@@ -288,7 +291,8 @@ def analyze_inquiry_stream(lesson_id: str, angle: str, card_id: str = "", feedba
                 elif kind == "save":
                     try:
                         new_card_id = save_deep_analysis(
-                            lesson_id, angle, payload["title"], payload["content"], card_id=card_id)
+                            lesson_id, angle, payload["title"], payload["content"],
+                            card_id=card_id, feedback=feedback)
                     except roles.ReviewRejected as e:
                         yield f"event: error\ndata: {_json.dumps({'message': f'内容未通过适宜性审核: {"; ".join(e.issues)[:200]}'}, ensure_ascii=False)}\n\n"
                         return

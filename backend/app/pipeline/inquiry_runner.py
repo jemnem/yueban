@@ -15,25 +15,28 @@ def _now() -> datetime:
 
 def save_deep_analysis(lesson_id: str, angle: str, title: str, content: str, *,
                        origin: str = "ai", status: str = "pending_review",
-                       card_id: str = "") -> str:
+                       card_id: str = "", feedback: str = "") -> str:
     """深度观点落库：先过适宜性闸门（fail closed，直达学生的内容不能裸奔），通过才建卡。返回 card_id。
 
     - origin=ai（管理端生成）：默认 pending_review，由管理员逐篇审核；
     - origin=student（公开端生成）：沿用旧行为直接 approved；
-    - card_id 命中同课件的 AI 未通过卡时原地覆盖（重新生成，不堆重复行）。"""
+    - card_id 命中同课件的 AI 未通过卡时原地覆盖（重新生成，不堆重复行）；
+    - feedback（重新生成的修改指令）落库到 evidence_json.regen_feedback，供审核端回显与追溯。"""
     roles.suitability_check([], extra_text=f"标题：{title}\n{content}")
+    ev = {"content": content, "zhida_used": True,
+          "regen_feedback": (feedback or "").strip()[:500]}
     card = store.inquiry_card_get(card_id) if card_id else None
     if card is not None and (card.get("lesson_id") != lesson_id or card.get("origin") != "ai"
                              or card.get("status") == "approved"):
         card = None  # 只允许覆盖未通过的 AI 观点；已通过版本保留给用户，重生成走新卡
     if card is None:
         payload = {"lesson_id": lesson_id, "student_name": "AI 深度推演", "stance": angle,
-                   "claim": title, "evidence_json": {"content": content, "zhida_used": True},
+                   "claim": title, "evidence_json": ev,
                    "origin": origin, "status": status, "created_at": _now().isoformat()}
         return store.inquiry_card_insert(payload)["id"]
     store.inquiry_card_update(card["id"], {
         "stance": angle, "claim": title,
-        "evidence_json": {"content": content, "zhida_used": True},
+        "evidence_json": ev,
         "status": status, "feedback_note": "", "decided_at": None,
         "created_at": _now().isoformat()})
     return card["id"]

@@ -388,9 +388,15 @@ async function submitNote() {
           </div>
         </div>
         <p class="is-fb" v-if="current.feedback_note">审核意见：{{ current.feedback_note }}</p>
-        <article class="is-art">
+        <!-- 重新生成进行中：详情页也要有可见进度（此前只在视角墙分支渲染，详情页重生成全程无反馈） -->
+        <div v-if="overlay" class="is-inline-progress is-inline-progress-detail">
+          <p class="is-gen-angle">正在重新生成观点 · {{ generatingAngle }}</p>
+          <ProgressOverlay inline compact collapsible :steps="overlayStepList" />
+        </div>
+        <article v-else class="is-art">
           <div class="is-art-kicker">深 度 观 点 · {{ current.stance }}</div>
           <h2>{{ current.claim }}</h2>
+          <p class="is-art-regen" v-if="current.regen_feedback">本轮修改指令：{{ current.regen_feedback }}</p>
           <div v-for="(sec, i) in sections" :key="i" class="is-sec">
             <div v-if="sec.title" class="is-sec-title">{{ sec.title }}</div>
             <p class="is-sec-body">{{ sec.body }}</p>
@@ -536,6 +542,7 @@ async function submitNote() {
 .is-art { margin-top: 12px; background: #fbf8f1; border: 1px solid #e8e0cf; border-radius: 10px; padding: 26px 30px; }
 .is-art-kicker { font-size: 11px; letter-spacing: .24em; color: #a86b1d; }
 .is-art h2 { font-family: var(--font-content, 'Songti SC', serif); font-size: 22px; margin: 8px 0 16px; line-height: 1.45; }
+.is-art-regen { font-size: 12px; color: #6b5d48; background: #f3edde; border-left: 3px solid #a86b1d; padding: 6px 10px; margin: 0 0 14px; }
 .is-sec { margin-bottom: 14px; }
 .is-sec-title { font-family: var(--font-content, 'Songti SC', serif); font-size: 15px; font-weight: 700;
   color: #a3241c; letter-spacing: .04em; margin-bottom: 6px; }
@@ -546,5 +553,6 @@ async function submitNote() {
 .is-empty { font-size: 13px; color: #8c8278; padding: 18px 0; }
 .is-gen-angle { font-size: 13px; color: #6b5d48; margin: 0 0 8px; }
 .is-inline-progress { margin-top: 10px; }
+.is-inline-progress-detail { margin: 14px 0; padding: 14px 16px; border: 1px dashed #c9bfa9; background: #faf7ef; }
 .is :deep(.el-button--primary) { --el-color-primary: #a86b1d; }
 </style>

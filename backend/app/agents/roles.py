@@ -216,11 +216,19 @@ def deep_analysis_stream(course_name: str, angle: str, cards: list[dict], lesson
         pass
     zhida_block = f"\n【知乎社区综合分析（直答深度思考结果，作为背景参考）】\n{zhida_content[:3000]}" if zhida_content else ""
     yield ("stage", "融合证据卡，结构化生成中…")
+    # 修改指令双保险：格式区之后紧跟指令块（模型读到这里就知道要改什么），
+    # prompt 末尾再重申一次（长 prompt 末端指令遵循更可靠）。
+    # 如指令与默认篇幅/结构冲突，以指令为准——否则「压缩到 300 字」这类要求会被默认 600-900 字格式淹没。
+    fb = (feedback or "").strip()[:800]
+    fb_block = (f"\n【审核人修改指令（最高优先级，必须逐条落实到正文中）】\n{fb}\n"
+                "（如指令与上文默认篇幅/小节结构冲突，以本指令为准；每个小节都要体现指令要求。）"
+                if fb else "")
     prompt = loader.load("deep_analysis").format(
-        topic=course_name, angle=angle, listing=listing[:5000], zhida_block=zhida_block
+        topic=course_name, angle=angle, listing=listing[:5000], zhida_block=zhida_block,
+        feedback_block=fb_block,
     )
-    if feedback.strip():
-        prompt += f"\n\n【审核人修改指令（最高优先级，必须遵守）】\n{feedback.strip()[:800]}"
+    if fb:
+        prompt += "\n\n再次强调：严格逐条落实上文【审核人修改指令】，修改意图必须在生成的正文中可见。"
     buf: list[str] = []
     for delta in chat_stream("deep_analysis", prompt, lesson_id,
                              system="你是历史教研员，擅长基于多视角史料写作结构化深度分析。观点可以有倾向，但史料引用必须诚实。"):
