@@ -1,6 +1,8 @@
-"""运营中心 API（ops-mvp1，design D4/D5/D6/D7）：运行洞察 → 去重 → AI 起草 → 洞察管理 → 采纳动作。
+"""运营中心 API（ops-mvp1，design D4/D5/D6/D7）：运行洞察 → 归档让位 → AI 起草 → 洞察管理 → 采纳动作。
 
-运营域仅 SQLA 轨（backend/.env 先例）；全部 require_admin（main.py 挂路由时统一注入）。
+双轨分发（spec: add-ops-cloudbase-track）：db_driver=sqlalchemy 走 SessionLocal 直连；
+cloudbase 走 storage_cb.ops REST 网关（聚合拉行复用纯 Python，跨语句原子写下沉 RPC）。
+全部 require_admin（main.py 挂路由时统一注入）。
 自动运行限频以 Asia/Shanghai 自然日判断（与产品语义一致）。
 """
 from datetime import datetime, timedelta, timezone
@@ -10,6 +12,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
+from ..config import settings
 from ..db import SessionLocal
 from ..models import Lesson, OpsAction, OpsInsight, OpsRun, PlaySession, utcnow
 from ..ops import actions as ops_actions
@@ -23,6 +26,14 @@ _TZ_SH = ZoneInfo("Asia/Shanghai")
 _ALLOWED_WINDOW_DAYS = (7, 14, 30)
 _MAX_WINDOW_DAYS = 60  # 自定义窗口上限，防全表聚合
 _LLM_BUDGET = 2        # 单轮洞察 LLM 调用上限（design D6）
+
+
+def _cb_ops():
+    """cloudbase 轨存储层（延迟导入：SQLA 轨零开销）；None = 直连轨。"""
+    if settings.db_driver == "cloudbase":
+        from ..storage_cb import ops as cb_ops
+        return cb_ops
+    return None
 
 
 def _sh_today(now: datetime | None = None) -> str:
@@ -86,7 +97,7 @@ def _insight_out(s, row: OpsInsight) -> dict:
 
 def run_insights(s, trigger: str, window_start: datetime, window_end: datetime,
                  window_days: int) -> dict:
-    """运行主流程（design D4/D5）：聚合 → 规则 → 去重 → 观察卡 → AI 起草 → 落 ops_insights。"""
+    """运行主流程（design D4/D5）：聚合 → 规则 → 归档让位 → 观察卡 → AI 起草 → 落 ops_insights。"""
     run = OpsRun(trigger=trigger, window_start=window_start, window_end=window_end,
                  window_days=window_days, status="running", started_at=utcnow())
     s.add(run)
@@ -170,6 +181,9 @@ def run_insights(s, trigger: str, window_start: datetime, window_end: datetime,
 
 @router.get("/overview")
 def overview():
+    cb = _cb_ops()
+    if cb is not None:
+        return cb.overview()
     with SessionLocal() as s:
         last = (s.query(OpsRun).order_by(OpsRun.started_at.desc()).first())
         counts = dict(s.execute(
@@ -196,6 +210,12 @@ def overview():
 def run(body: RunBody):
     if body.trigger not in ("auto", "manual"):
         raise HTTPException(422, "trigger 仅支持 auto/manual")
+    if body.trigger == "auto" and _cb_ops() is not None:
+        from ..storage_cb import ops as cb_ops
+        if cb_ops.auto_ran_today():
+            raise HTTPException(409, "当日已执行过自动运行（Asia/Shanghai 自然日限 1 次）")
+        ws, we, days = _parse_window(body)
+        return cb_ops.run_insights(body.trigger, ws, we, days, llm_budget=_LLM_BUDGET)
     with SessionLocal() as s:
         if body.trigger == "auto" and _auto_ran_today(s):
             raise HTTPException(409, "当日已执行过自动运行（Asia/Shanghai 自然日限 1 次）")
@@ -211,15 +231,18 @@ def board(days: int = 7, window_start: str = "", window_end: str = ""):
     导读/沙盘/探究列与既有数据看板 dashboard 完全同口径（全量计数，不排除 admin/匿名）——
     两处同名数字必须一致，口径差异只存在于剧本杀列（卡面已标注「首次尝试口径」）。
     """
+    if window_start or window_end:  # 自定义窗口
+        ws, we, ndays = _parse_window(RunBody(window_start=window_start, window_end=window_end))
+    else:
+        if days not in (1, 7, 30):
+            raise HTTPException(422, "days 仅支持 1/7/30，或改用自定义窗口")
+        we = utcnow()
+        ws = we - timedelta(days=days)
+        ndays = days
+    if _cb_ops() is not None:  # 聚合拉行复用纯 Python，口径与 SQLA 轨一致
+        from ..storage_cb import ops as cb_ops
+        return cb_ops.board(ws, we, ndays)
     with SessionLocal() as s:
-        if window_start or window_end:  # 自定义窗口
-            ws, we, ndays = _parse_window(RunBody(window_start=window_start, window_end=window_end))
-        else:
-            if days not in (1, 7, 30):
-                raise HTTPException(422, "days 仅支持 1/7/30，或改用自定义窗口")
-            we = utcnow()
-            ws = we - timedelta(days=days)
-            ndays = days
         stats = lesson_stats(s, ws, we)
         counts: dict[str, dict[str, int]] = {}
         rs = s.execute(
@@ -273,6 +296,9 @@ def board(days: int = 7, window_start: str = "", window_end: str = ""):
 def list_insights(status: str = "pending"):
     if status not in ("pending", "adopted", "rejected", "archived"):
         raise HTTPException(422, "status 仅支持 pending/adopted/rejected/archived")
+    if _cb_ops() is not None:
+        from ..storage_cb import ops as cb_ops
+        return cb_ops.list_insights(status)
     with SessionLocal() as s:
         rows = (s.query(OpsInsight).filter(OpsInsight.status == status)
                 .order_by(OpsInsight.updated_at.desc()).all())
@@ -295,18 +321,22 @@ def _get_insight(s, insight_id: int) -> OpsInsight:
 @router.post("/insights/{insight_id}/adopt")
 def adopt(insight_id: int, background: BackgroundTasks):
     """采纳（design D7）：本地秒回——落 generating 任务并置 adopted，重生成后台跑"""
-    with SessionLocal() as s:
-        row = _get_insight(s, insight_id)
-        if row.status == "adopted":
-            raise HTTPException(409, "该洞察已被采纳，勿重复操作")
-        if row.status != "pending":
-            raise HTTPException(409, f"洞察当前状态 {row.status}，不可采纳")
-        if row.insight_type != "action":
-            raise HTTPException(409, "观察卡不含修订指令，不可采纳")
-        if not ((row.llm_card or {}).get("revision_brief") or "").strip():
-            raise HTTPException(409, "该卡无 AI 修订指令（纯数据卡），不可采纳")
-        action = ops_actions.start_action(s, row)
-        action_id = action.id
+    cb = _cb_ops()
+    if cb is not None:  # RPC 原子：校验 + 落任务 + 置 adopted
+        action_id = cb.adopt(insight_id)
+    else:
+        with SessionLocal() as s:
+            row = _get_insight(s, insight_id)
+            if row.status == "adopted":
+                raise HTTPException(409, "该洞察已被采纳，勿重复操作")
+            if row.status != "pending":
+                raise HTTPException(409, f"洞察当前状态 {row.status}，不可采纳")
+            if row.insight_type != "action":
+                raise HTTPException(409, "观察卡不含修订指令，不可采纳")
+            if not ((row.llm_card or {}).get("revision_brief") or "").strip():
+                raise HTTPException(409, "该卡无 AI 修订指令（纯数据卡），不可采纳")
+            action = ops_actions.start_action(s, row)
+            action_id = action.id
     from ..ops.pipeline_task import run_action_pipeline  # 延迟导入避免循环依赖
     background.add_task(run_action_pipeline, action_id)
     return {"ok": True, "action_id": action_id, "status": "generating"}
@@ -314,6 +344,9 @@ def adopt(insight_id: int, background: BackgroundTasks):
 
 @router.post("/insights/{insight_id}/reject")
 def reject(insight_id: int, body: RejectBody):
+    if _cb_ops() is not None:
+        from ..storage_cb import ops as cb_ops
+        return cb_ops.reject_insight(insight_id, body.reason.strip())
     with SessionLocal() as s:
         row = _get_insight(s, insight_id)
         if row.status not in ("pending", "adopted"):
@@ -329,6 +362,9 @@ def reject(insight_id: int, body: RejectBody):
 @router.post("/insights/{insight_id}/dismiss")
 def dismiss(insight_id: int):
     """观察卡「知道了」：归档为已读持久态（design Open Question 采用 archived）"""
+    if _cb_ops() is not None:
+        from ..storage_cb import ops as cb_ops
+        return cb_ops.dismiss_insight(insight_id)
     with SessionLocal() as s:
         row = _get_insight(s, insight_id)
         if row.status != "pending":
@@ -344,6 +380,9 @@ def dismiss(insight_id: int):
 def delete_insight(insight_id: int):
     """删除洞察卡（用户决策 2026-12-02：去重由用户决定，重复卡手动删）。
     adopted 卡挂有动作链（一对一），删除会孤儿化任务 → 409；pending/rejected/archived 可删。"""
+    if _cb_ops() is not None:
+        from ..storage_cb import ops as cb_ops
+        return cb_ops.delete_insight(insight_id)
     with SessionLocal() as s:
         row = _get_insight(s, insight_id)
         if row.status == "adopted":
@@ -401,6 +440,9 @@ def _action_out(s, r: OpsAction) -> dict:
 @router.get("/actions")
 def list_actions():
     """已采纳任务列表：惰性超时自愈 + 回执校验（design D7/D8）"""
+    if _cb_ops() is not None:
+        from ..storage_cb import ops as cb_ops
+        return cb_ops.list_actions()
     with SessionLocal() as s:
         _selfheal(s)
         from ..ops.receipt import settle_due_actions
@@ -411,16 +453,20 @@ def list_actions():
 
 @router.post("/actions/{action_id}/retry")
 def retry_action(action_id: int, background: BackgroundTasks):
-    with SessionLocal() as s:
-        action = s.get(OpsAction, action_id)
-        if action is None:
-            raise HTTPException(404, "任务不存在")
-        if action.status != "failed":
-            raise HTTPException(409, f"任务当前状态 {action.status}，仅失败可重试")
-        action.status = "generating"
-        action.error = ""
-        action.updated_at = utcnow()
-        s.commit()
+    if _cb_ops() is not None:  # 条件更新乐观并发：仅 failed 可转 generating
+        from ..storage_cb import ops as cb_ops
+        cb_ops.retry(action_id)
+    else:
+        with SessionLocal() as s:
+            action = s.get(OpsAction, action_id)
+            if action is None:
+                raise HTTPException(404, "任务不存在")
+            if action.status != "failed":
+                raise HTTPException(409, f"任务当前状态 {action.status}，仅失败可重试")
+            action.status = "generating"
+            action.error = ""
+            action.updated_at = utcnow()
+            s.commit()
     from ..ops.pipeline_task import run_action_pipeline
     background.add_task(run_action_pipeline, action_id)
     return {"ok": True, "status": "generating"}
@@ -429,6 +475,10 @@ def retry_action(action_id: int, background: BackgroundTasks):
 @router.post("/actions/{action_id}/abandon")
 def abandon_action(action_id: int):
     """放弃：任务置 abandoned，洞察回到 pending（可再次采纳）"""
+    if _cb_ops() is not None:  # RPC 原子：放弃 + 洞察回 pending（无占位时）
+        from ..storage_cb import ops as cb_ops
+        cb_ops.abandon(action_id)
+        return {"ok": True, "status": "abandoned"}
     with SessionLocal() as s:
         action = s.get(OpsAction, action_id)
         if action is None:

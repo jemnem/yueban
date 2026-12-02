@@ -449,6 +449,12 @@ def review_approve(lesson_id: str, product: str) -> dict:
             raise HTTPException(404, "课件不存在")
         now_iso = utcnow().isoformat()
         cb.approve(lesson_id, product, cb.material_rev(lesson), now_iso)
+        if product == "script":  # ops-mvp1 上架钩子（cloudbase 轨）：钩子失败不影响过审主流程
+            try:
+                from ..storage_cb import ops as cb_ops
+                cb_ops.on_script_approved(lesson_id)
+            except Exception:
+                logging.getLogger(__name__).exception("ops on_script_approved 失败 lesson=%s", lesson_id)
         return {"lesson_id": lesson_id, "product": product,
                 "status": "approved", "approved_at": now_iso}
     with SessionLocal() as s:
@@ -490,6 +496,12 @@ def review_reject(lesson_id: str, product: str, body: RejectBody,
         # 已通过产物保持 approved（旧版继续可见可玩），RPC 补预约草稿表征「新版在途」
         now_iso = utcnow().isoformat()
         result = cb.reject(lesson_id, product, note, now_iso)
+        if product == "script":  # ops-mvp1 打回钩子（cloudbase 轨）：钩子失败不影响打回主流程
+            try:
+                from ..storage_cb import ops as cb_ops
+                cb_ops.on_script_rejected(lesson_id)
+            except Exception:
+                logging.getLogger(__name__).exception("ops on_script_rejected 失败 lesson=%s", lesson_id)
         engine = _dispatch_regen(background_tasks, lesson_id, product, note)
         return {"lesson_id": lesson_id, "product": product,
                 "status": "generating", "engine": engine, "feedback_note": note,

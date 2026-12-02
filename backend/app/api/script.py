@@ -177,6 +177,11 @@ def review_script(lesson_id: str, body: ReviewBody, background_tasks: Background
         if body.action == "approve":
             from ..storage_cb.review import material_rev
             cb.approve(lesson_id, "script", material_rev(lesson), _now().isoformat())
+            try:  # ops-mvp1 上架钩子（cloudbase 轨，无对应任务时静默）
+                from ..storage_cb import ops as cb_ops
+                cb_ops.on_script_approved(lesson_id)
+            except Exception:
+                logging.getLogger(__name__).exception("ops on_script_approved 失败 lesson=%s", lesson_id)
             return {"status": "approved"}
         # reject：封顶/重跑（pipeline 已迁移，顺序实现）
         from ..storage_cb import client as cb_client
@@ -184,6 +189,11 @@ def review_script(lesson_id: str, body: ReviewBody, background_tasks: Background
         note = body.note or "审核未通过，请整改"
         now_iso = _now().isoformat()
         draft_payload = {"status": "rejected", "feedback_note": note, "decided_at": now_iso}
+        try:  # ops-mvp1 打回钩子（cloudbase 轨）
+            from ..storage_cb import ops as cb_ops
+            cb_ops.on_script_rejected(lesson_id)
+        except Exception:
+            logging.getLogger(__name__).exception("ops on_script_rejected 失败 lesson=%s", lesson_id)
         if (draft.get("draft_json") or {}).get("review_rejected"):
             # 已打回过一次 → failed（封顶）
             cb_client.update("lessons", filters={"id": f"eq.{lesson_id}"},
