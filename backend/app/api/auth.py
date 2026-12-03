@@ -15,10 +15,13 @@ from .deps import bearer, require_admin
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
-# 登录爆破防护（P1 修复批次）：进程内滑动窗口失败计数（单 worker 部署约定，见 runner.py 并发上限同款限制）
-_LOGIN_MAX_FAILURES = 10  # 窗口内最大失败次数
-_LOGIN_WINDOW_SECONDS = 300  # 5 分钟窗口
-_LOCKOUT_SECONDS = 600  # 触发后锁定 10 分钟
+# 登录爆破防护（P1 修复批次；spec: add-admin-portal-isolation 增加可配与可关）：
+# 进程内滑动窗口失败计数（单 worker 部署约定，见 runner.py 并发上限同款限制）
+import os
+
+_LOGIN_MAX_FAILURES = int(os.getenv("AUTH_RATELIMIT_MAX", "10"))  # 窗口内最大失败次数，0=关闭限流
+_LOGIN_WINDOW_SECONDS = int(os.getenv("AUTH_RATELIMIT_WINDOW_S", "300"))  # 5 分钟窗口
+_LOCKOUT_SECONDS = int(os.getenv("AUTH_RATELIMIT_LOCKOUT_S", "600"))  # 触发后锁定 10 分钟
 _login_failures: list[float] = []
 _lockout_until = 0.0
 
@@ -38,7 +41,7 @@ def login(body: LoginBody) -> dict:
     import time as _time
 
     now = _time.time()
-    if now < _lockout_until:
+    if _LOGIN_MAX_FAILURES > 0 and now < _lockout_until:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "尝试过于频繁，请 10 分钟后再试")
     ok = (
         secrets.compare_digest(body.username, settings.admin_username)
@@ -47,12 +50,13 @@ def login(body: LoginBody) -> dict:
     )
     if not ok:
         # 不区分用户名/密码哪个错，避免给攻击者探测信息
-        while _login_failures and _login_failures[0] < now - _LOGIN_WINDOW_SECONDS:
-            _login_failures.pop(0)
-        _login_failures.append(now)
-        if len(_login_failures) >= _LOGIN_MAX_FAILURES:
-            _lockout_until = now + _LOCKOUT_SECONDS
-            _login_failures.clear()
+        if _LOGIN_MAX_FAILURES > 0:
+            while _login_failures and _login_failures[0] < now - _LOGIN_WINDOW_SECONDS:
+                _login_failures.pop(0)
+            _login_failures.append(now)
+            if len(_login_failures) >= _LOGIN_MAX_FAILURES:
+                _lockout_until = now + _LOCKOUT_SECONDS
+                _login_failures.clear()
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "用户名或密码错误")
     _login_failures.clear()
     now_dt = utcnow()

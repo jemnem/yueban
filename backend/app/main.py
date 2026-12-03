@@ -9,6 +9,7 @@ from sqlalchemy import case, or_, select, text, update
 
 from .api.deps import require_admin
 from .config import settings
+from .core.role import role_includes, service_role
 from .db import SessionLocal  # init_db 供测试基座前台调用；服务启动迁移走 ctl.sh 的 alembic 步骤
 from .models import GenerationTask, Lesson, utcnow
 from .api.auth import router as auth_router
@@ -29,6 +30,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """启动校验与清理（原 on_event("startup")，FastAPI 已弃用该方式）。
 
     校验失败抛 RuntimeError 阻止启动（fail-closed，与旧行为一致）；无 shutdown 资源需释放。
+    注意：双服务部署（SERVICE_ROLE=public/admin）下，启动期后台任务 MUST 经
+    core.role.background_tasks_enabled() 守卫，仅 admin/all 角色启动（防双跑，design D3）。
     """
     # 密钥校验对所有 driver 生效（settings_secret 参与 nonce/OAuth state 的 HMAC 签名，
     # 空密钥时签名可离线伪造）——必须放在 driver 分支之前，任何轨都不可跳过
@@ -53,41 +56,6 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     yield
 
 
-app = FastAPI(title="知乎学伴 API", version="0.1.0", lifespan=lifespan)
-# CORS：仅当 CORS_ORIGINS 非空时挂载。云托管走 HTTP 网关时网关自身会加 allow-origin，
-# 再叠加中间件的头会变成重复值（逗号拼接），浏览器直接拒绝（Failed to fetch）——
-# 因此云端 EnvParams 置空 CORS_ORIGINS，交给网关；本地 dev 保留默认 5173/5174。
-if settings.cors_origin_list:
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=settings.cors_origin_list,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-# auth router 公开注册（login 公开；logout 在 auth.py 内单独挂 require_admin）
-app.include_router(auth_router)
-# 管理端 router 全部挂登录墙；玩家侧端点（share/stats beacon，任务 2 建）保持公开
-app.include_router(lessons_router, dependencies=[Depends(require_admin)])
-app.include_router(sandbox_router, dependencies=[Depends(require_admin)])
-app.include_router(script_router, dependencies=[Depends(require_admin)])
-app.include_router(inquiry_lessons_router, dependencies=[Depends(require_admin)])
-app.include_router(inquiry_router, dependencies=[Depends(require_admin)])
-# 产物级审核（spec: product-review-gate）：挂管理墙
-app.include_router(review_router, dependencies=[Depends(require_admin)])
-# stats：session 公开上报（墙在 stats.py 内只挂 dashboard）；玩家侧 beacon 不拦
-app.include_router(stats_router, prefix="/api/stats")
-# 配置中心（任务 3）：GET/PUT /api/settings，挂登录墙
-app.include_router(settings_router, prefix="/api/settings", dependencies=[Depends(require_admin)])
-# 玩家门户公开端点（spec: public-catalog）：不挂管理墙
-app.include_router(catalog_router)
-app.include_router(play_router)
-# 知乎 OAuth（P1 功能位）：start/callback/logout 公开（spec: zhihu-oauth）
-app.include_router(oauth_router)
-# 运营中心（ops-mvp1）：洞察运行/采纳动作链，挂管理墙（运营域仅 SQLA 轨）
-app.include_router(ops_router, prefix="/api/ops", dependencies=[Depends(require_admin)])
-
-
-@app.get("/healthz", include_in_schema=False)
 def healthz() -> dict[str, str]:
     """云托管健康检查：确认进程存活且数据库可达（不挂登录墙）。"""
     if settings.db_driver == "cloudbase":
@@ -98,6 +66,57 @@ def healthz() -> dict[str, str]:
         with SessionLocal() as s:
             s.execute(text("SELECT 1"))
     return {"status": "ok"}
+
+
+def create_app() -> FastAPI:
+    """应用工厂（spec: add-admin-portal-isolation，design D1/D2）：
+    按 SERVICE_ROLE 挂载路由组——单镜像双服务部署（xueban-public-api / xueban-admin-api）
+    与本地全量模式共用此工厂。被裁剪的组不挂载（端点 404，不泄露存在性）。"""
+    application = FastAPI(title="知乎学伴 API", version="0.1.0", lifespan=lifespan)
+    # CORS：仅当 CORS_ORIGINS 非空时挂载。云托管走 HTTP 网关时网关自身会加 allow-origin，
+    # 再叠加中间件的头会变成重复值（逗号拼接），浏览器直接拒绝（Failed to fetch）——
+    # 因此云端 EnvParams 置空 CORS_ORIGINS，交给网关；本地 dev 保留默认 5173/5174。
+    if settings.cors_origin_list:
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=settings.cors_origin_list,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+    role = service_role()
+
+    # ---- 公开组（学生端服务形态的一部分）----
+    if role_includes(role, "public"):
+        # 玩家门户公开端点（spec: public-catalog）：不挂管理墙
+        application.include_router(catalog_router)
+        application.include_router(play_router)
+        # 知乎 OAuth（P1 功能位）：start/callback/logout 公开（spec: zhihu-oauth）
+        application.include_router(oauth_router)
+    # ---- 混合组（stats：beacon 公开上报，dashboard 在 stats.py 内自带 require_admin）----
+    # 双形态均挂载：public 服务要 beacon，admin 服务要 dashboard
+    application.include_router(stats_router, prefix="/api/stats")
+    # ---- 管理组（管理端服务形态的一部分）----
+    if role_includes(role, "admin"):
+        # auth router 公开注册（login 公开；logout 在 auth.py 内单独挂 require_admin）
+        application.include_router(auth_router)
+        # 管理端 router 全部挂登录墙；玩家侧端点（share/stats beacon）保持公开
+        application.include_router(lessons_router, dependencies=[Depends(require_admin)])
+        application.include_router(sandbox_router, dependencies=[Depends(require_admin)])
+        application.include_router(script_router, dependencies=[Depends(require_admin)])
+        application.include_router(inquiry_lessons_router, dependencies=[Depends(require_admin)])
+        application.include_router(inquiry_router, dependencies=[Depends(require_admin)])
+        # 产物级审核（spec: product-review-gate）：挂管理墙
+        application.include_router(review_router, dependencies=[Depends(require_admin)])
+        # 配置中心：GET/PUT /api/settings，挂登录墙
+        application.include_router(settings_router, prefix="/api/settings", dependencies=[Depends(require_admin)])
+        # 运营中心（ops-mvp1）：洞察运行/采纳动作链，挂管理墙（运营域仅 SQLA 轨）
+        application.include_router(ops_router, prefix="/api/ops", dependencies=[Depends(require_admin)])
+
+    application.add_api_route("/healthz", healthz, include_in_schema=False)
+    return application
+
+
+app = create_app()
 
 
 def cleanup_interrupted_tasks() -> None:
