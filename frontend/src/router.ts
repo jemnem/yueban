@@ -1,8 +1,11 @@
-import { createRouter, createWebHistory } from 'vue-router'
+import { createRouter, createWebHashHistory } from 'vue-router'
 
-// URL 与旧版手写 pathname 路由逐字兼容（query 风格不变：?lesson= / ?q= / ?token=）
+// hash 路由：管理端部署在共享静态托管的 /admin-console/ 子路径下，COS 网站的
+// RoutingRule 无法按前缀区分两套 SPA 的 404 回退（实测条件组合为 OR 语义），
+// hash 模式让刷新/深链永远命中 /admin-console/index.html，无需目录级回退规则。
+// URL 形如 /admin-console/#/lessons?q=x；本地 dev 为 /#/lessons。
 const router = createRouter({
-  history: createWebHistory(),
+  history: createWebHashHistory(import.meta.env.BASE_URL),
   routes: [
     { path: '/', component: () => import('./pages/Create.vue'), meta: { requiresAuth: true } },
     { path: '/lessons', component: () => import('./pages/Library.vue'), meta: { requiresAuth: true } },

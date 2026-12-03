@@ -12,7 +12,9 @@ export async function req(url: string, init?: RequestInit): Promise<Response> {
   const r = await fetch(API_BASE + url, { ...init, headers })
   if (r.status === 401) {
     localStorage.removeItem('adminToken')
-    location.href = `/login?next=${encodeURIComponent(location.pathname + location.search)}`
+    // hash 路由：当前路径在 location.hash 内（#/lessons?q=x），login 也走 hash
+    const current = location.hash.startsWith('#') && location.hash.length > 1 ? location.hash.slice(1) : '/'
+    location.hash = `#/login?next=${encodeURIComponent(current)}`
     throw new Error('登录已失效，请重新登录')
   }
   return r
