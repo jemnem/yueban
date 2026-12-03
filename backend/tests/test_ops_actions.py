@@ -8,7 +8,6 @@ from app.db import SessionLocal
 from app.main import app
 from app.models import Lesson, OpsAction, OpsInsight, utcnow
 from app.ops import draft as draft_mod
-from app.ops import pipeline_task
 from app.ops.actions import on_script_approved, on_script_rejected
 from tests.ops_scene import add_rule, build_standard_scene
 
@@ -65,7 +64,6 @@ def test_adopt_generates_then_reviewing(scene):
     assert acts[0]["id"] == aid and acts[0]["status"] == "reviewing"
     assert acts[0]["lesson_topic"] == "甲午海战" and acts[0]["character_id"] == "charB"
     with SessionLocal() as s:  # feedback 透传：revision_brief + 最小修改硬约束
-        from app.pipeline.script_runner import run_script_pipeline as real
         # 管线已被 mock 替换，这里只验证 action 落库的 brief
         assert "只改义律第二幕" in s.get(OpsAction, aid).revision_brief
 
@@ -103,7 +101,7 @@ def test_pipeline_retry_once_then_failed(scene, monkeypatch):
         return _pipeline_fail(*a, **k)
 
     monkeypatch.setattr("app.pipeline.script_runner.run_script_pipeline", always_fail)
-    aid = _run_and_adopt()
+    _run_and_adopt()
     assert len(calls) == 2  # 自动重试 1 次
     acts = client.get("/api/ops/actions").json()
     assert acts[0]["status"] == "failed" and acts[0]["error"]

@@ -14,8 +14,8 @@ from .actions import mark_failed, mark_reviewing
 
 _SCRIPT_STAGES = (400, 401, 402, 403, 404)  # script_runner.fail_stage 使用的工序号段
 
-_FEEDBACK_SUFFIX = (f"\n（硬约束：本次为运营洞察触发的整本重生成，只修改目标角色的内容；"
-                    f"其余角色、结局走向与史实结论必须保持不变）")
+_FEEDBACK_SUFFIX = ("\n（硬约束：本次为运营洞察触发的整本重生成，只修改目标角色的内容；"
+                    "其余角色、结局走向与史实结论必须保持不变）")
 
 
 def _stage_error(s: Session, lesson_id: str) -> str:

@@ -326,7 +326,6 @@ def test_settle_due_receipt_valid(monkeypatch):
                         else ([_insight_row(status="adopted", window_days=14)]
                               if table == cb_ops.OPS_INSIGHTS else []))
     payload_a, payload_i = [], []
-    orig = cb_client.update
 
     def fake_update(table, *, filters, payload):
         (payload_a if table == cb_ops.OPS_ACTIONS else payload_i).append((filters, payload))
@@ -346,7 +345,6 @@ def test_settle_due_receipt_valid(monkeypatch):
 
 
 def test_list_actions_out_names(monkeypatch):
-    from app.storage_cb import lessons as cb_lessons
     monkeypatch.setattr(cb_ops, "selfheal", lambda: None)
     monkeypatch.setattr(cb_ops, "settle_due", lambda: 0)
     monkeypatch.setattr(cb_client, "select", lambda *a, **k: [_action_row()])
@@ -409,7 +407,6 @@ def test_ops_routes_all_have_cb_dispatch():
     from pathlib import Path
     src = (Path(__file__).resolve().parents[1] / "app" / "api" / "ops.py").read_text()
     blocks = re.split(r"\n@router\.", src)[1:]
-    routes = {m.group(1) for b in blocks if (m := re.match(r'(\w+)(?:\("([^"]+)"\))?', b))}
     # @router.get("/xxx") 形式取路径；无路径的 router 是模块挂载——此处按端点函数断言
     endpoints = ["overview", "run", "board", "list_insights", "adopt", "reject",
                  "dismiss", "delete_insight", "list_actions", "retry_action", "abandon_action"]

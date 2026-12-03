@@ -1,5 +1,4 @@
 """ops-mvp1 AI 起草测试（design D6）：mock LLM 三条路径 + 调用上限 + fail-closed 降级"""
-import pytest
 
 from app.models import Lesson
 from app.ops import draft as draft_mod

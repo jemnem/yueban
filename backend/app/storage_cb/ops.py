@@ -7,7 +7,7 @@
 - LLM 起草（draft_cards）与规则求值（evaluate_rule）为纯逻辑，经 SimpleNamespace
   复用 SQLA 实现；llm_usage 落库经 tools/llm_client 既有驱动分发。
 """
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -34,7 +34,6 @@ def _now():
 
 def _dt(v) -> "datetime":
     """REST ISO 串 → aware datetime（aggregate 需 datetime 比较）。"""
-    from datetime import datetime
     if isinstance(v, datetime):
         return v
     return datetime.fromisoformat(str(v).replace("Z", "+00:00"))

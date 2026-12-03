@@ -104,7 +104,7 @@ def run_insights(s, trigger: str, window_start: datetime, window_end: datetime,
     s.commit()
     try:
         stats = lesson_stats(s, window_start, window_end)
-        lessons = {l.id: l for l in s.query(Lesson).filter(
+        lessons = {les.id: les for les in s.query(Lesson).filter(
             Lesson.id.in_(set(stats) or {"__none__"}))}
         specs: list[dict] = []
         for rule in current_rules(s):
@@ -257,7 +257,7 @@ def board(days: int = 7, window_start: str = "", window_end: str = ""):
         rule = rules[0] if rules else None  # 当前仅一条 current 规则；多条时按种子顺序取首条
         if rule is not None:
             min_sample = int(rule.min_sample)
-        lessons = {l.id: l for l in s.query(Lesson).filter(
+        lessons = {les.id: les for les in s.query(Lesson).filter(
             Lesson.id.in_(set(stats) | set(counts)))}
         out = []
         for lid in sorted(set(stats) | set(counts)):
