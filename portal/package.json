@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc -b && vite build",
-    "build:cloud": "VITE_API_BASE=https://yueban-history-d9gt3mu225ba91b93-1545675114.ap-shanghai.app.tcloudbase.com npm run build -- --base=/",
+    "build:cloud": "vue-tsc -b && vite build --base=/" ,
     "preview": "vite preview"
   },
   "dependencies": {

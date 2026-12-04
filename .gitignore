@@ -42,3 +42,5 @@ prototypes/
 # ---------- 系统 ----------
 .DS_Store
 Thumbs.db
+.env.*.local
+backend/.env.cloud

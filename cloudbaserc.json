@@ -1,0 +1,22 @@
+{
+  "envId": "{{env.TCB_ENV_ID}}",
+  "region": "ap-shanghai",
+  "hosting": [
+    {
+      "name": "portal",
+      "root": "./portal",
+      "framework": "vite-vue",
+      "outputDir": "dist",
+      "deployPath": "/",
+      "ignore": ["node_modules", ".git"]
+    },
+    {
+      "name": "admin",
+      "root": "./frontend",
+      "framework": "vite-vue",
+      "outputDir": "dist",
+      "deployPath": "/admin-console",
+      "ignore": ["node_modules", ".git"]
+    }
+  ]
+}

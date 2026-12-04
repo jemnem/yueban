@@ -1,6 +1,7 @@
 {
   "envId": "yueban-history-d9gt3mu225ba91b93",
+  "$schema": "https://static.cloudbase.net/cli/cloudbaserc.schema.json",
   "cloudrun": {
-    "name": "xueban-backend"
+    "name": "xueban-admin-api"
   }
 }
