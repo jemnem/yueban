@@ -47,8 +47,7 @@ const open = (p: PkgCard) => router.push(`/pkg/${p.lesson_id}`)
 <template>
   <main class="page page-wide">
     <section class="hero">
-      <h1>一课四折 · 走进一段真实的历史</h1>
-      <p>每份卷宗以真实史料为底：入局推演 → 案卷导读 → 沙盘演练 → 深度探究，四折层层展开。</p>
+      <h1>不同的视角，体验一段真实的历史</h1>
     </section>
     <div v-if="err" class="err">{{ err }}</div>
     <div v-else-if="!pkgs" class="loading">开启卷宗架…</div>
