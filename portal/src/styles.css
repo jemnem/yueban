@@ -71,6 +71,52 @@ body::before {
 .pill.more { border-style: dashed; }
 .empty-dyn { text-align: center; padding: 56px 0; font-size: 14px; color: var(--ink-2); }
 
+/* ---------- 首页朝代分区 + 全部卷宗列表页 ---------- */
+.dyn-sec { margin-top: 22px; }
+.sec-head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  padding: 0 4px 10px; margin-bottom: 14px;
+  border-bottom: 1px solid rgba(246, 239, 227, 0.14);
+}
+.sec-name { font-family: var(--serif); font-size: 17px; color: var(--paper); letter-spacing: 2px; }
+.sec-cnt { margin-left: 8px; font-family: var(--sans); font-size: 12px; color: rgba(246, 239, 227, 0.55); letter-spacing: 0; }
+.sec-link { font-size: 13px; color: var(--gold); background: transparent; border: none; padding: 4px 2px; cursor: pointer; }
+.sec-link:hover { opacity: 0.8; }
+
+.ls-list { display: grid; gap: 10px; margin-top: 16px; }
+.ls-row {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  width: 100%; text-align: left; cursor: pointer;
+  background: var(--paper); border: none; border-radius: 12px; padding: 14px 16px;
+  box-shadow: var(--shadow); font-family: var(--sans); font-size: 14px; color: var(--ink);
+}
+.ls-title { font-weight: 500; }
+.ls-dyn { flex: none; font-size: 12px; color: var(--ink-2); }
+@media (min-width: 640px) { .ls-row { padding: 16px 20px; font-size: 15px; } }
+
+.pager { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; margin-top: 18px; }
+.pg-btn {
+  min-width: 34px; padding: 7px 10px; font-size: 13px; cursor: pointer;
+  color: rgba(246, 239, 227, 0.66); background: rgba(246, 239, 227, 0.06);
+  border: 1px solid rgba(246, 239, 227, 0.18); border-radius: 999px;
+}
+.pg-btn.on { color: var(--paper); background: var(--accent-soft); border-color: var(--accent); }
+.pg-btn:disabled { opacity: 0.35; cursor: default; }
+
+.load-more {
+  display: block; width: 100%; margin-top: 18px; padding: 12px; font-size: 14px; cursor: pointer;
+  color: var(--paper); background: rgba(246, 239, 227, 0.06);
+  border: 1px solid rgba(246, 239, 227, 0.18); border-radius: 999px;
+}
+.load-more:hover { color: var(--gold); border-color: var(--gold); }
+
+.back-btn {
+  display: inline-block; margin-bottom: 10px; padding: 5px 14px; font-size: 13px; cursor: pointer;
+  color: rgba(246, 239, 227, 0.66); background: rgba(246, 239, 227, 0.06);
+  border: 1px solid rgba(246, 239, 227, 0.18); border-radius: 999px;
+}
+.back-btn:hover { color: var(--paper); border-color: rgba(246, 239, 227, 0.4); }
+
 /* 弹层外壳：<768px 底部抽屉 / ≥768px 居中模态 */
 .ds-overlay {
   position: fixed; inset: 0; z-index: 900;

@@ -6,6 +6,7 @@ export const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
     { path: '/', name: 'home', component: () => import('./pages/Home.vue') },
+    { path: '/all', name: 'all', component: () => import('./pages/AllLessons.vue') },
     { path: '/pkg/:id', name: 'pkg', component: () => import('./pages/Pkg.vue') },
     { path: '/play/:id', name: 'play', component: () => import('./pages/Play.vue') },
     { path: '/end/:id', name: 'end', component: () => import('./pages/End.vue') },
