@@ -45,13 +45,15 @@ def delete_session(token: str) -> None:
     client.delete(SESSIONS, filters={"token": f"eq.{token}"})
 
 
-def bind_identity(*, anon_uuid: str, zhihu_user_id: str, bound_at: datetime) -> None:
+def bind_identity(*, anon_uuid: str, zhihu_user_id: str, bound_at: datetime,
+                  provider: str = "zhihu") -> None:
     """幂等绑定（RPC：ON CONFLICT DO NOTHING，并发双绑定安全）。"""
     from ..models import uid  # uid 与 SQLAlchemy 模型同源，仅取 id 生成器
 
     client.rpc("bind_identity", {
         "p_id": uid(),
         "p_anon_uuid": anon_uuid,
+        "p_provider": provider,
         "p_zhihu_user_id": zhihu_user_id,
         "p_bound_at": bound_at.isoformat(),
     })

@@ -230,16 +230,16 @@ def test_nonce_min_play_window():
 
 
 def test_user_identity_bind_idempotent():
-    """PG 唯一约束：同一 (anon_uuid, zhihu_user_id) 重复绑定只留一行（oauth 回调幂等）"""
+    """PG 唯一约束：同一 (anon_uuid, provider, zhihu_user_id) 重复绑定只留一行（oauth 回调幂等）"""
     from sqlalchemy import func, select
     from sqlalchemy.dialects.postgresql import insert as pg_insert
     from app.models import UserIdentity, utcnow
-    pair = {"anon_uuid": "anon-idem", "zhihu_user_id": "zhihu-1"}
+    pair = {"anon_uuid": "anon-idem", "provider": "zhihu", "zhihu_user_id": "zhihu-1"}
     with SessionLocal() as s:
         for _ in range(2):  # 模拟并发双回调：第二次冲突被跳过
             s.execute(pg_insert(UserIdentity)
                       .values(id=uid(), bound_at=utcnow(), **pair)
-                      .on_conflict_do_nothing(index_elements=["anon_uuid", "zhihu_user_id"]))
+                      .on_conflict_do_nothing(index_elements=["anon_uuid", "provider", "zhihu_user_id"]))
         s.commit()
         assert s.scalar(select(func.count()).select_from(UserIdentity).where(
             UserIdentity.anon_uuid == pair["anon_uuid"])) == 1

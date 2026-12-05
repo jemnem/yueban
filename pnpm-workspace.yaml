@@ -7,4 +7,5 @@ packages:
 
 # esbuild 安装脚本需要执行（下载平台二进制），pnpm 11 需显式放行构建脚本
 allowBuilds:
+  core-js-pure: true
   esbuild: true

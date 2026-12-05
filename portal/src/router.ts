@@ -14,6 +14,7 @@ export const router = createRouter({
     { path: '/inquiry/:id', name: 'inquiry', component: () => import('./pages/InquiryView.vue') },
     { path: '/lesson/:id', name: 'lesson', component: () => import('./pages/LessonView.vue') },
     { path: '/me', name: 'me', component: () => import('./pages/Me.vue') },
+    { path: '/login', name: 'login', component: () => import('./pages/LoginPage.vue') },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
   scrollBehavior: () => ({ top: 0 }),

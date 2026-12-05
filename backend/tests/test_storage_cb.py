@@ -199,6 +199,7 @@ def test_bind_identity_via_rpc(monkeypatch):
     fn, args = seen["rpc"]
     assert fn == "bind_identity"
     assert args["p_anon_uuid"] == "u" * 32
+    assert args["p_provider"] == "zhihu"  # 默认 provider（email-otp-login 扩展）
     assert args["p_zhihu_user_id"] == "42"
     assert len(args["p_id"]) == 32  # uid()
 

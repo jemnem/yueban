@@ -328,6 +328,41 @@ def test_oauth_callback_issues_portal_session_and_binds(monkeypatch):
     assert client.get("/api/lessons", headers={"Authorization": f"Bearer {token}"}).status_code == 401
 
 
+# ---------- 5.1 provider 列兼容（spec: email-otp-login 任务 2.3） ----------
+
+def test_user_identity_default_provider_zhihu():
+    from app.models import UserIdentity
+    with SessionLocal() as s:
+        s.add(UserIdentity(anon_uuid="a" * 32, zhihu_user_id="zh-compat-1"))
+        s.commit()
+        row = s.query(UserIdentity).filter_by(anon_uuid="a" * 32).one()
+        assert row.provider == "zhihu"  # 既有 zhihu 路径零感知
+
+
+def test_zhihu_bind_idempotent_under_new_constraint(monkeypatch):
+    from sqlalchemy import text
+    from app.api import oauth
+    monkeypatch.setattr(oauth, "exchange_token", lambda code: "zh-uid-43")
+    state = _sign_state({"uuid": "anon-bind-2", "nonce": "n", "ts": time.time()})
+    for _ in range(2):
+        r = client.get(f"/api/oauth/callback?code=good&state={state}", follow_redirects=False)
+        assert r.status_code == 302
+    with SessionLocal() as s:
+        assert s.execute(text(
+            "SELECT COUNT(*) FROM user_identities WHERE anon_uuid='anon-bind-2' AND provider='zhihu'"
+        )).scalar() == 1  # 三元组唯一约束下重复登录仍幂等
+
+
+def test_provider_isolation_same_external_id():
+    from app.models import UserIdentity
+    # 同一 (anon_uuid, 外部ID) 在不同 provider 下各占一行，互不冲突
+    with SessionLocal() as s:
+        s.add(UserIdentity(anon_uuid="b" * 32, zhihu_user_id="zh-x"))
+        s.add(UserIdentity(anon_uuid="b" * 32, provider="cloudbase_email", zhihu_user_id="zh-x"))
+        s.commit()
+        assert s.query(UserIdentity).filter_by(anon_uuid="b" * 32).count() == 2
+
+
 # ---------- 6. 登录墙回归（门户上线后管理端行为不变） ----------
 
 def test_admin_wall_still_401_anonymous():

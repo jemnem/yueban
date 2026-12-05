@@ -55,6 +55,7 @@ def test_route_table():
         ("GET", "/api/oauth/start"),
         ("GET", "/api/oauth/callback"),
         ("POST", "/api/oauth/logout"),
+        ("POST", "/api/auth/email/login"),
         ("PATCH", "/api/lessons/{lesson_id}/publish"),
         # 统计埋点（stats.py）
         ("POST", "/api/stats/session"),

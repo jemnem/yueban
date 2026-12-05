@@ -125,8 +125,9 @@ def oauth_callback(code: str = "", authorization_code: str = "", state: str = ""
         with SessionLocal() as s:
             # 绑定幂等（postgres-storage 规格）：PG 唯一约束兜底并发双绑定，冲突跳过
             s.execute(pg_insert(UserIdentity)
-                      .values(id=uid(), anon_uuid=anon_uuid, zhihu_user_id=zhihu_user_id, bound_at=now)
-                      .on_conflict_do_nothing(index_elements=["anon_uuid", "zhihu_user_id"]))
+                      .values(id=uid(), anon_uuid=anon_uuid, provider="zhihu",
+                              zhihu_user_id=zhihu_user_id, bound_at=now)
+                      .on_conflict_do_nothing(index_elements=["anon_uuid", "provider", "zhihu_user_id"]))
             s.add(AdminSession(token=token, kind="portal", created_at=now,
                                expires_at=now + timedelta(days=ADMIN_SESSION_DAYS)))
             s.commit()

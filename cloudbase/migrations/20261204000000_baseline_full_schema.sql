@@ -39,12 +39,14 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
 CREATE TABLE IF NOT EXISTS user_identities (
     id            VARCHAR(32) PRIMARY KEY,
     anon_uuid     VARCHAR(32) NOT NULL,
-    zhihu_user_id VARCHAR(64) NOT NULL,
+    provider      VARCHAR(16) NOT NULL DEFAULT 'zhihu',  -- zhihu / cloudbase_email
+    zhihu_user_id VARCHAR(64) NOT NULL,  -- 外部用户 ID（列名保留，语义扩展）
     bound_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT uq_user_identities_pair UNIQUE (anon_uuid, zhihu_user_id)
+    CONSTRAINT uq_user_identities_pair UNIQUE (anon_uuid, provider, zhihu_user_id)
 );
 CREATE INDEX IF NOT EXISTS ix_user_identities_anon_uuid ON user_identities (anon_uuid);
 CREATE INDEX IF NOT EXISTS ix_user_identities_zhihu_user_id ON user_identities (zhihu_user_id);
+CREATE INDEX IF NOT EXISTS ix_user_identities_external ON user_identities (provider, zhihu_user_id);
 
 CREATE TABLE IF NOT EXISTS quota_counters (
     key   VARCHAR(64) PRIMARY KEY,
@@ -83,12 +85,13 @@ CREATE OR REPLACE FUNCTION quota_increment(p_key text, p_n integer) RETURNS inte
 $$ LANGUAGE sql;
 -- 匿名 uuid ↔ 知乎 ID 幂等绑定（api/oauth.py callback）：
 -- uq_user_identities_pair 唯一约束兜底并发双绑定，冲突跳过（绑定幂等）
-CREATE OR REPLACE FUNCTION bind_identity(p_id text, p_anon_uuid text,
+DROP FUNCTION IF EXISTS bind_identity(text, text, text, timestamptz);
+CREATE OR REPLACE FUNCTION bind_identity(p_id text, p_anon_uuid text, p_provider text,
                                          p_zhihu_user_id text, p_bound_at timestamptz)
 RETURNS void AS $$
-    INSERT INTO user_identities (id, anon_uuid, zhihu_user_id, bound_at)
-    VALUES (p_id, p_anon_uuid, p_zhihu_user_id, p_bound_at)
-    ON CONFLICT (anon_uuid, zhihu_user_id) DO NOTHING;
+    INSERT INTO user_identities (id, anon_uuid, provider, zhihu_user_id, bound_at)
+    VALUES (p_id, p_anon_uuid, p_provider, p_zhihu_user_id, p_bound_at)
+    ON CONFLICT (anon_uuid, provider, zhihu_user_id) DO NOTHING;
 $$ LANGUAGE sql;
 -- ============================================================
 -- 来源迁移：20261130102431_create_rpc_quota_helpers.sql
@@ -121,12 +124,13 @@ $$ LANGUAGE sql;
 
 -- 匿名 uuid ↔ 知乎 ID 幂等绑定（api/oauth.py callback）：
 -- uq_user_identities_pair 唯一约束兜底并发双绑定，冲突跳过（绑定幂等）
-CREATE OR REPLACE FUNCTION bind_identity(p_id text, p_anon_uuid text,
+DROP FUNCTION IF EXISTS bind_identity(text, text, text, timestamptz);
+CREATE OR REPLACE FUNCTION bind_identity(p_id text, p_anon_uuid text, p_provider text,
                                          p_zhihu_user_id text, p_bound_at timestamptz)
 RETURNS void AS $$
-    INSERT INTO user_identities (id, anon_uuid, zhihu_user_id, bound_at)
-    VALUES (p_id, p_anon_uuid, p_zhihu_user_id, p_bound_at)
-    ON CONFLICT (anon_uuid, zhihu_user_id) DO NOTHING;
+    INSERT INTO user_identities (id, anon_uuid, provider, zhihu_user_id, bound_at)
+    VALUES (p_id, p_anon_uuid, p_provider, p_zhihu_user_id, p_bound_at)
+    ON CONFLICT (anon_uuid, provider, zhihu_user_id) DO NOTHING;
 $$ LANGUAGE sql;
 
 -- ============================================================

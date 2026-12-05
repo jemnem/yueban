@@ -1,19 +1,41 @@
 /** 门户 API（匿名可达；x-user-key = 匿名 uuid，服务端据此判定完局与权益） */
 import { getAnonUuid } from './user'
+import { getAccessToken, loggedIn } from './auth'
 
 // API base：构建期由 VITE_API_BASE 注入（云上=HTTP 网关域名；本地 dev 走 vite proxy 缺省空串）
 const API_BASE: string = import.meta.env.VITE_API_BASE ?? ''
 
 async function req(path: string, init?: RequestInit) {
+  const headers: Record<string, string> = {
+    'x-user-key': getAnonUuid(),
+    ...(init?.headers as Record<string, string> | undefined || {}),
+  }
+  // 登录态下注入 Bearer（spec: email-otp-login 任务 5.1）；匿名请求保持现状不变
+  if (loggedIn.value) {
+    const token = await getAccessToken()
+    if (token) headers['Authorization'] = `Bearer ${token}`
+  }
   const r = await fetch(API_BASE + path, {
     ...init,
     cache: 'no-store',  // 同 URL 不同匿名身份数据不同（完局进度/折可用性），严禁 HTTP 缓存回放
-    headers: { 'x-user-key': getAnonUuid(), ...(init?.headers || {}) },
+    headers,
   })
   if (r.status === 404) throw Object.assign(new Error('包不存在或未上架'), { code: 404 })
   if (r.status === 503) throw Object.assign(new Error('知乎 OAuth 申请中，暂未开放登录'), { code: 503 })
   if (!r.ok) throw Object.assign(new Error(`请求失败（${r.status}）`), { code: r.status })
   return r.json()
+}
+
+/** 登录成功后建立绑定 + 换取门户会话（spec: email-otp-login 任务 5.2；端点公开，token 走 body） */
+export async function postEmailLogin(anonUuid: string, accessToken: string) {
+  const r = await fetch(`${API_BASE}/api/auth/email/login`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ anon_uuid: anonUuid, access_token: accessToken }),
+  })
+  if (!r.ok) throw Object.assign(new Error(`登录绑定失败（${r.status}）`), { code: r.status })
+  return r.json() as Promise<{ ok: boolean; token: string; kind: string }>
 }
 
 export interface PkgCard {

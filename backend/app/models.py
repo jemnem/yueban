@@ -162,12 +162,17 @@ class AdminSession(Base):
 
 
 class UserIdentity(Base):
-    """匿名 uuid ↔ 知乎 ID 绑定（P1 OAuth）：一个知乎 ID 可绑多个设备 uuid，历史行不回填"""
+    """匿名 uuid ↔ 外部身份绑定（provider：zhihu OAuth / cloudbase_email）：
+    一个外部 ID 可绑多个设备 uuid，历史行不回填；zhihu_user_id 列名保留（语义扩展为外部用户 ID）"""
     __tablename__ = "user_identities"
-    __table_args__ = (UniqueConstraint("anon_uuid", "zhihu_user_id", name="uq_user_identities_pair"),)
+    __table_args__ = (
+        UniqueConstraint("anon_uuid", "provider", "zhihu_user_id", name="uq_user_identities_pair"),
+        Index("ix_user_identities_external", "provider", "zhihu_user_id"),
+    )
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     anon_uuid: Mapped[str] = mapped_column(String(32), index=True)
-    zhihu_user_id: Mapped[str] = mapped_column(String(64), index=True)
+    provider: Mapped[str] = mapped_column(String(16), default="zhihu")  # zhihu / cloudbase_email
+    zhihu_user_id: Mapped[str] = mapped_column(String(64), index=True)  # 外部用户 ID
     bound_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
