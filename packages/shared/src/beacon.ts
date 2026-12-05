@@ -40,10 +40,22 @@ function getUserId(): string {
   return u
 }
 
-function send(payload: Record<string, unknown>) {
+// 上报通道：fetch + keepalive（语义同 sendBeacon：页面卸载后请求仍可完成）。
+// 不用 sendBeacon——2026-12-05 实测 cbrgw 网关会静默丢弃 beacon POST（预检 200、
+// POST 不达 origin，curl/fetch 同 payload 均 200 落库），致看板多日无游玩记录。
+function post(payload: Record<string, unknown>) {
   try {
-    navigator.sendBeacon(`${API_BASE}/api/stats/session`, new Blob([JSON.stringify(payload)], { type: 'application/json' }))
+    fetch(`${API_BASE}/api/stats/session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      keepalive: true,
+    }).catch(() => { /* 埋点失败静默 */ })
   } catch { /* 埋点失败静默，绝不影响游玩 */ }
+}
+
+function send(payload: Record<string, unknown>) {
+  post(payload)
 }
 
 function base() {
@@ -88,12 +100,10 @@ export function abandonSession(node: string | number) {
 
 // 一次性访问上报（导读/探究等无完局/弃坑概念的模块）：挂载时上报一次，只计访问数（V1 埋点最小集）
 export function trackVisit(lessonId: string, type: 'inquiry' | 'guide' = 'inquiry') {
-  try {
-    navigator.sendBeacon(`${API_BASE}/api/stats/session`, new Blob([JSON.stringify({
-      lesson_id: lessonId, session_type: type, channel: getChannel(), user_id: getUserId(),
-      decision_seq: [], abandon_node: '', ending_id: '', share_clicked: false, dwell_total_ms: 0,
-    })], { type: 'application/json' }))
-  } catch { /* 埋点失败静默，绝不影响浏览 */ }
+  post({
+    lesson_id: lessonId, session_type: type, channel: getChannel(), user_id: getUserId(),
+    decision_seq: [], abandon_node: '', ending_id: '', share_clicked: false, dwell_total_ms: 0,
+  })
 }
 
 // 分享事件（V0.2 结局卡出来前用「复制链接」代替）：轻量上报，服务端归并到最近一局（不重发整局，防完局率虚高）

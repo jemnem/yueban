@@ -210,16 +210,15 @@ def overview():
 def run(body: RunBody):
     if body.trigger not in ("auto", "manual"):
         raise HTTPException(422, "trigger 仅支持 auto/manual")
-    if body.trigger == "auto" and _cb_ops() is not None:
-        from ..storage_cb import ops as cb_ops
-        if cb_ops.auto_ran_today():
+    ws, we, days = _parse_window(body)
+    if _cb_ops() is not None:  # 云轨与 trigger 解耦：manual 也必须走云轨，否则云端
+        from ..storage_cb import ops as cb_ops  # SessionLocal 无 PG 可连（2026-12-05 运行洞察 500 根因）
+        if body.trigger == "auto" and cb_ops.auto_ran_today():
             raise HTTPException(409, "当日已执行过自动运行（Asia/Shanghai 自然日限 1 次）")
-        ws, we, days = _parse_window(body)
         return cb_ops.run_insights(body.trigger, ws, we, days, llm_budget=_LLM_BUDGET)
     with SessionLocal() as s:
         if body.trigger == "auto" and _auto_ran_today(s):
             raise HTTPException(409, "当日已执行过自动运行（Asia/Shanghai 自然日限 1 次）")
-        ws, we, days = _parse_window(body)
         return run_insights(s, body.trigger, ws, we, days)
 
 

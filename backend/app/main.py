@@ -73,9 +73,41 @@ def create_app() -> FastAPI:
     按 SERVICE_ROLE 挂载路由组——单镜像双服务部署（xueban-public-api / xueban-admin-api）
     与本地全量模式共用此工厂。被裁剪的组不挂载（端点 404，不泄露存在性）。"""
     application = FastAPI(title="知乎学伴 API", version="0.1.0", lifespan=lifespan)
-    # CORS：仅当 CORS_ORIGINS 非空时挂载。云托管走 HTTP 网关时网关自身会加 allow-origin，
-    # 再叠加中间件的头会变成重复值（逗号拼接），浏览器直接拒绝（Failed to fetch）——
-    # 因此云端 EnvParams 置空 CORS_ORIGINS，交给网关；本地 dev 保留默认 5173/5174。
+
+    # 未处理异常守卫（必须先于 CORS add_middleware——Starlette 后加者为外层，
+    # 守卫处于 CORS 内层时其兜底 500 响应才会被 CORS 中间件补全响应头）：
+    # 路由抛出的未处理异常若走 Starlette 最外层 ServerErrorMiddleware，返回裸 500
+    # 不带 CORS 头，浏览器一律表现为「Failed to fetch」（2026-12-05 email_login
+    # 云端 bind_identity RPC 缺失故障根因）。守卫在这里兜住，JSON 500 经 CORS
+    # 中间件补全响应头，前端可读、可排查。
+    import logging
+
+    from fastapi.responses import JSONResponse
+
+    logger = logging.getLogger("xueban.unhandled")
+
+    class UnhandledGuardMiddleware:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] != "http":
+                return await self.app(scope, receive, send)
+            try:
+                await self.app(scope, receive, send)
+            except Exception:
+                logger.exception("unhandled: %s %s", scope.get("method"), scope.get("path"))
+                resp = JSONResponse({"detail": "服务开小差了，请稍后重试"}, status_code=500)
+                try:
+                    await resp(scope, receive, send)
+                except Exception:
+                    logger.exception("guard fallback response failed (response already started)")
+
+    application.add_middleware(UnhandledGuardMiddleware)
+
+    # CORS：仅当 CORS_ORIGINS 非空时挂载。云托管 cbrgw 网关层按 Web 安全域名白名单
+    # 自答预检并追加 allow-origin；FastAPI 再叠加会变重复值（浏览器拒绝）。实测（2026-12-05）：
+    # 白名单内 Origin 的预检/实际响应均由 cbrgw 补头，本中间件保持挂载（本地 dev 用）。
     if settings.cors_origin_list:
         application.add_middleware(
             CORSMiddleware,

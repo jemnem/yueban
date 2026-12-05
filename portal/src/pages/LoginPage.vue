@@ -36,7 +36,10 @@ async function onSendCode() {
     }, 1000)
     focusAt(0)
   } catch (e: any) {
-    otpError.value = e?.message || '验证码发送失败'
+    const raw = String(e?.message ?? '')
+    otpError.value = /failed to fetch|networkerror|load failed|connection/i.test(raw)
+      ? '网络开小差了，检查一下网络再试一次'
+      : (e?.message || '验证码发送失败')
   } finally {
     sending.value = false
   }
@@ -110,7 +113,12 @@ async function onVerify() {
       router.push((route.query.redirect as string) || back || '/me')
     }, reduced ? 0 : 1100)
   } catch (e: any) {
-    otpError.value = e?.message || '登录失败，请重试'
+    const raw = String(e?.message ?? '')
+    if (/failed to fetch|networkerror|load failed|connection/i.test(raw)) {
+      otpError.value = '网络开小差了，检查一下网络再试一次'
+    } else {
+      otpError.value = e?.message || '登录失败，请重试'
+    }
   } finally {
     verifying.value = false
   }

@@ -1,6 +1,7 @@
 # ---------- 配置与密钥 ----------
 # 本地环境配置（含秘钥、密码哈希、数据库连接串），只提交 .env.example
 backend/.env
+backend/cloudbaserc.json
 .env
 .env.local
 
