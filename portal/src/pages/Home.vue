@@ -3,14 +3,21 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getCatalog } from '../api'
 import type { PkgCard } from '../api'
-import { DYNASTIES, dynastyLabel } from '@xueban/shared'
+import { loggedIn } from '../auth'
+import { DYNASTIES } from '@xueban/shared'
 import DynastySheet from '../components/DynastySheet.vue'
+import LockedPkgCard from '../components/LockedPkgCard.vue'
+import LoginGuideSheet from '../components/LoginGuideSheet.vue'
 
 const route = useRoute()
 const router = useRouter()
 const pkgs = ref<PkgCard[] | null>(null)
 const err = ref('')
 const sheetOpen = ref(false)
+
+// 匿名权益分层（spec: add-anon-trial-entitlement D3）：匿名视角页签最前置「体验卡」分区
+const TRIAL = '__trial__'
+const anon = computed(() => !loggedIn.value)
 
 // 朝代页签（单选）：era 空串 = 默认显示第一个有卷宗的朝代分区；首页一次只看一个朝代
 const era = ref(typeof route.query.era === 'string' ? route.query.era : '')
@@ -21,18 +28,28 @@ const counts = computed<Record<string, number>>(() => {
   for (const p of pkgs.value || []) if (p.dynasty) out[p.dynasty] = (out[p.dynasty] || 0) + 1
   return out
 })
+const trialItems = computed(() => (pkgs.value || []).filter((p) => p.is_trial))
 const activeDyns = computed(() => {
   const set = new Set(Object.keys(counts.value))
   if (era.value) set.add(era.value) // 弹层选中的空朝代也要在胶囊条可见（选中态不消失）
   return DYNASTIES.filter((d) => set.has(d.id)).map((d) => ({ ...d, count: counts.value[d.id] || 0 }))
 })
 
-// 页签语义：未显式选择时默认落到第一个有卷宗的朝代；分区保持 DYNASTIES 时间序，
-// 未匹配朝代的卷宗归入「其他」兜底组，一次只渲染当前页签对应的分区
-const effEra = computed(() => era.value || DYNASTIES.find((d) => (counts.value[d.id] || 0) > 0)?.id || '')
+// 匿名默认选中「体验卡」分区（体验卷可能不在首朝代分区，保证首屏曝光）；
+// 登录后「体验卡」页签消失，回落首个有卷朝代
+const effEra = computed(() => {
+  if (anon.value && trialItems.value.length && (!era.value || era.value === TRIAL)) return TRIAL
+  if (era.value && era.value !== TRIAL) return era.value
+  return DYNASTIES.find((d) => (counts.value[d.id] || 0) > 0)?.id || ''
+})
+watch(anon, (a) => { if (!a && era.value === TRIAL) era.value = '' }) // 登录瞬间退出体验卡分区
+
 const dynGroups = computed(() => {
   const list = pkgs.value || []
-  const groups: { id: string; label: string; items: PkgCard[] }[] = []
+  if (effEra.value === TRIAL) {
+    return [{ id: TRIAL, label: '体验卡', hint: '免登录畅玩', items: trialItems.value }]
+  }
+  const groups: { id: string; label: string; hint?: string; items: PkgCard[] }[] = []
   for (const d of DYNASTIES) {
     const items = list.filter((p) => p.dynasty === d.id)
     if (items.length) groups.push({ id: d.id, label: d.label, items })
@@ -47,6 +64,13 @@ function pick(id: string) {
 }
 function goAll() {
   router.push({ path: '/all' })
+}
+
+// 登录引导层（D4）：封印卡 → 引导 → 登录回跳来源页恢复意图
+const guideLesson = ref<PkgCard | null>(null)
+function goLogin() {
+  guideLesson.value = null
+  router.push({ path: '/login', query: { redirect: route.fullPath } })
 }
 
 onMounted(async () => {
@@ -69,6 +93,9 @@ const open = (p: PkgCard) => router.push(`/pkg/${p.lesson_id}`)
     <div v-else-if="!pkgs" class="loading">开启卷宗架…</div>
     <template v-else>
       <div class="filterbar">
+        <button v-if="anon && trialItems.length" class="pill" :class="{ on: effEra === TRIAL }" @click="pick(TRIAL)">
+          体验卡 {{ trialItems.length }}
+        </button>
         <button v-for="d in activeDyns" :key="d.id" class="pill" :class="{ on: effEra === d.id }" @click="pick(d.id)">
           {{ d.label }} {{ d.count }}
         </button>
@@ -78,29 +105,20 @@ const open = (p: PkgCard) => router.push(`/pkg/${p.lesson_id}`)
       <template v-else>
         <section v-for="g in dynGroups" :key="g.id" class="dyn-sec">
           <div class="sec-head">
-            <span class="sec-name">{{ g.label }}<span class="sec-cnt">{{ g.items.length }} 卷</span></span>
+            <span class="sec-name">{{ g.label }}<span class="sec-cnt">{{ g.items.length }} 卷{{ g.hint ? ` · ${g.hint}` : '' }}</span></span>
             <button class="sec-link" @click="goAll()">查看全部 →</button>
           </div>
           <div class="wall">
-            <article v-for="p in g.items" :key="p.lesson_id" class="card" @click="open(p)">
-              <div class="card-top">
-                <h3>{{ p.title }}</h3>
-                <span v-if="p.dynasty" class="card-dynasty">{{ dynastyLabel(p.dynasty) }}</span>
-              </div>
-              <div class="era">{{ p.era || '历史卷宗' }}</div>
-              <p class="hook">{{ p.hook || '一段历史，一次抉择。' }}</p>
-              <div class="tags">
-                <span v-if="p.folds.script" class="tag">入局</span>
-                <span v-if="p.folds.content" class="tag">导读</span>
-                <span v-if="p.folds.sandbox" class="tag">沙盘</span>
-                <span v-if="p.folds.inquiry" class="tag">探究</span>
-              </div>
-            </article>
+            <LockedPkgCard v-for="p in g.items" :key="p.lesson_id" :pkg="p"
+              :locked="anon && !p.is_trial" :show-flag="anon && g.id !== TRIAL"
+              @open="open(p)" @guide="guideLesson = p" />
           </div>
         </section>
       </template>
       <DynastySheet v-model:open="sheetOpen" :model-value="era" :counts="counts"
         @select="(id: string) => (era = id)" />
+      <LoginGuideSheet :open="!!guideLesson" :title="guideLesson?.title"
+        @close="guideLesson = null" @go-login="goLogin" />
     </template>
   </main>
 </template>

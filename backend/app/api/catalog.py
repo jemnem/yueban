@@ -88,6 +88,9 @@ def _pkg_card(lesson, analyses_count: dict[str, int]) -> dict:
             "inquiry": (_get(lesson, "inquiry_status") or "") == "approved" and analyses_count.get(_get(lesson, "id"), 0) > 0,
         },
         "price": "free",  # 数据期隐式免费（spec: player-entitlements）
+        # 体验卷标记（spec: add-anon-trial-entitlement D2）：仅权益标记，与 price 正交；
+        # 前端按登录态渲染锁态，服务端 play 入口拦截为准
+        "is_trial": bool(_get(lesson, "is_trial")),
     }
 
 

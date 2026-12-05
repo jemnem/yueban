@@ -69,16 +69,27 @@ def resolve_user_key(
 ) -> str:
     """进度身份键解析（design D2）：有效 portal 会话且会话行含外部ID → 派生键；
     否则原样返回 x-user-key（匿名请求零变化；解析失败一律回落，公开端点不被伪造 Bearer 打断）。"""
+    user_key, _is_member = resolve_auth_state(x_user_key, c)
+    return user_key
+
+
+def resolve_auth_state(
+    x_user_key: str = Header(default=""),
+    c: HTTPAuthorizationCredentials | None = Depends(bearer),
+) -> tuple[str, bool]:
+    """进度键 + 是否登录会话（spec: add-anon-trial-entitlement D2，体验卷权益判定用）。
+    Bearer 为有效 portal 会话（且会话行含外部ID）→ (派生键, True)；
+    无/伪造/无效 Bearer 一律按匿名处理 → (x-user-key 原样, False)——fail closed，不可绕过。"""
     if not c:
-        return x_user_key
+        return x_user_key, False
     token = c.credentials
     if settings.db_driver == "cloudbase":
         from ..storage_cb import sessions as cb_sessions
         ext = cb_sessions.portal_external_id(token)
-        return derive_user_key(ext) if ext else x_user_key
+        return (derive_user_key(ext), True) if ext else (x_user_key, False)
     with SessionLocal() as s:
         row = s.get(AdminSession, token)
         if (row and row.kind == "portal" and row.expires_at > utcnow()
                 and row.external_id):
-            return derive_user_key(row.external_id)
-    return x_user_key
+            return derive_user_key(row.external_id), True
+    return x_user_key, False

@@ -61,6 +61,8 @@ class Lesson(Base):
     # 玩家门户上架（与 script_status 正交）：玩家可见 = is_published AND script_status='ready'
     is_published: Mapped[bool] = mapped_column(Boolean, default=False)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 体验卷标记（spec: add-anon-trial-entitlement D1）：匿名仅可达 is_trial=true 的上架课件
+    is_trial: Mapped[bool] = mapped_column(Boolean, default=False)
     # 剧本画布乐观锁专用版本号（与 updated_at 解耦：流水线各 runner 会 bump updated_at，
     # 不应干扰画布 409 冲突判定；仅画布保存接口递增）
     script_version: Mapped[int] = mapped_column(Integer, default=0)

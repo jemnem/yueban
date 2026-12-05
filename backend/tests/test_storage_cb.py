@@ -488,6 +488,7 @@ def test_play_data_dispatch(monkeypatch):
     from app.storage_cb import play as cb_play
     monkeypatch.setattr(settings, "db_driver", "cloudbase")
     _row = {"id": "l1", "topic": "t", "description": "d", "is_published": True,
+            "is_trial": True,  # 体验卷分层：匿名可达需 is_trial（test_anon_trial.py 测拦截）
             "status": "approved", "content_json": {"sections": []},
             "script_json": {}, "script_status": "approved",
             "sandbox_status": "", "sandbox_json": None, "inquiry_status": "", "inquiry_json": None}

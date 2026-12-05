@@ -51,6 +51,9 @@ def make_published(**kw) -> str:
         lesson = s.get(Lesson, lid)
         lesson.is_published = True
         lesson.published_at = now()
+        # 体验卷权益分层（add-anon-trial-entitlement）后，匿名可达需 is_trial；
+        # 存量用例默认按体验卷播种，显式传 is_trial=False 测拦截
+        lesson.is_trial = kw.get("is_trial", True)
         s.commit()
     return lid
 

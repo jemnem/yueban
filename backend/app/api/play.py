@@ -13,7 +13,7 @@ from ..config import settings
 from ..db import SessionLocal
 from ..models import Entitlement, Lesson, PlaySession, QuotaCounter, utcnow
 from ..pipeline.product_gate import any_approved, is_approved
-from .deps import resolve_user_key
+from .deps import resolve_auth_state, resolve_user_key
 from .me import record_last_lesson
 from .nonces import sign_nonce
 
@@ -146,6 +146,11 @@ def _check_entitlement(lesson_id: str, user_key: str) -> None:
         return  # 无行 → 隐式免费（数据期；V0.2 付费包在此改判）
 
 
+def _trial_locked() -> HTTPException:
+    """体验卷拦截（spec: add-anon-trial-entitlement D2）：结构化 detail 供前端识别并引导登录"""
+    return HTTPException(403, detail={"code": "TRIAL_LOCKED", "message": "登录后解锁更多卷宗"})
+
+
 @router.get("/progress")
 def play_progress(x_user_key: str = Depends(resolve_user_key)) -> dict:
     """各上架包完局进度（Me 页轻量探测，P1 修复）：{lesson_id: true}——替代逐包拉全量 play 数据"""
@@ -175,15 +180,20 @@ def play_progress(x_user_key: str = Depends(resolve_user_key)) -> dict:
 
 
 @router.get("/{lesson_id}")
-def play_data(lesson_id: str, x_user_key: str = Depends(resolve_user_key), response: Response = None) -> dict:
+def play_data(lesson_id: str, auth_state: tuple[str, bool] = Depends(resolve_auth_state), response: Response = None) -> dict:
     response.headers["Cache-Control"] = "no-store"  # 同 URL 不同匿名身份数据不同，严禁缓存
-    """x-user-key：门户匿名 uuid（localStorage）；匿名即可达，登录用户传派生键。"""
+    """x-user-key：门户匿名 uuid（localStorage）；登录用户传派生键。
+    体验卷校验（spec: add-anon-trial-entitlement D2）：匿名仅可达 is_trial=true 的上架课件，
+    其余 403 TRIAL_LOCKED（前端引导登录）；校验不追溯已开始的游玩会话（进度读取端点不拦）。"""
+    x_user_key, is_member = auth_state
     _check_entitlement(lesson_id, x_user_key)
     if settings.db_driver == "cloudbase":
         cb = _cb_play()
         row = cb.select_lesson(lesson_id)  # 见 storage_cb.play
         if not row or not row.get("is_published") or not any(_approved_flags(row).values()):
             raise HTTPException(404, "包不存在或未上架")
+        if not is_member and not row.get("is_trial"):
+            raise _trial_locked()
         flags = _approved_flags(row)
         finished = cb.user_finished(lesson_id, x_user_key)
         analyses_count = cb.approved_ai_count(lesson_id)
@@ -222,6 +232,8 @@ def play_data(lesson_id: str, x_user_key: str = Depends(resolve_user_key), respo
         lesson = s.get(Lesson, lesson_id)
         if not lesson or not lesson.is_published or not any_approved(lesson):
             raise HTTPException(404, "包不存在或未上架")
+        if not is_member and not lesson.is_trial:
+            raise _trial_locked()
 
         finished = _user_finished(lesson_id, x_user_key)
         # 各折产物可用性（与完局解耦）：未完局用户也据此渲染锁卡或隐藏折卡

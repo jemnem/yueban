@@ -123,6 +123,25 @@ async function onTogglePublish(l: { id: string; is_published?: boolean; topic: s
   } catch (e: any) { error.value = e.message }
 }
 
+// 体验卷标记（spec: add-anon-trial-entitlement D1）：匿名仅可玩体验卷，其余课件封印；
+// 仅已上架课件可设（服务端同守卫）；建议每期勾选 2 卷（仅提示，不强制，后端无数量限制）。
+// 注意：el-switch 必须用受控 :model-value（不能用 v-model）——v-model 会先翻转本地值，
+// 导致 @change 里算出的目标态取反、开关总被还原（无法勾选也无法反勾选）
+async function onToggleTrial(l: any) {
+  const want = !l.is_trial // 以服务端真实值为基准
+  error.value = ''; libMsg.value = ''
+  try {
+    await patchLesson(l.id, { is_trial: want })
+    l.is_trial = want
+    libMsg.value = want
+      ? `「${l.topic}」已设为本期体验卷，匿名用户可免登录游玩（建议每期 2 卷）`
+      : `「${l.topic}」已取消体验卷，匿名用户将不可进入`
+  } catch (e: any) {
+    error.value = e.message
+    l.is_trial = !want  // 回滚开关视觉态
+  }
+}
+
 onMounted(() => {
   libFilter.value = (route.query.q as string) || ''
   void loadLibrary()
@@ -167,6 +186,10 @@ watch(() => route.query.q, (q) => { if (route.path === '/lessons') libFilter.val
             </td>
             <td class="lib-time">{{ fmtTime(l.created_at) }}</td>
             <td class="lib-ops">
+              <span class="trial-cell" :title="l.is_published ? '匿名用户可免登录游玩该课件；建议每期勾选 2 卷' : '仅已上架课件可设为体验卷'">
+                <el-switch :model-value="l.is_trial" :disabled="!l.is_published" size="small" @change="onToggleTrial(l)" />
+                <span class="trial-label">体验卷</span>
+              </span>
               <span :title="approvedCount(l) ? '' : '尚无任何产物通过审核，不可上架'">
                 <button class="regen pub-btn" :disabled="!approvedCount(l)" @click="onTogglePublish(l)">
                   {{ l.is_published ? '下架' : '上架' }}
@@ -209,6 +232,9 @@ watch(() => route.query.q, (q) => { if (route.path === '/lessons') libFilter.val
 </template>
 
 <style scoped>
+/* 体验卷开关列（add-anon-trial-entitlement）：追加项，不动既有单元格样式 */
+.trial-cell { display: inline-flex; align-items: center; gap: 4px; margin-right: 10px; vertical-align: middle; }
+.trial-label { font-size: var(--text-xs); color: var(--ink3); white-space: nowrap; }
 .dots { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 2px; }
 .dot-item { display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-xs); color: var(--ink3); }
 .dot { width: 7px; height: 7px; border-radius: 999px; display: inline-block; background: var(--line2); }

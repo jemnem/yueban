@@ -19,7 +19,8 @@ H = lambda: {"Authorization": "Bearer test-ok"}  # noqa: E731  conftest 已放�
 
 
 def _lesson(**kw) -> str:
-    fields = dict(status="draft", script_status="", sandbox_status="", inquiry_status="")
+    # is_trial 默认 True：闸门用例的匿名 play 调用假定可达（体验卷分层见 test_anon_trial.py）
+    fields = dict(status="draft", script_status="", sandbox_status="", inquiry_status="", is_trial=True)
     fields.update(kw)
     with SessionLocal() as s:
         lesson = Lesson(topic="闸门测试包", **fields)

@@ -21,8 +21,10 @@ PKG = {"meta": {"title": "测试包"}, "stances": [{"stance": "经济视角", "d
 
 
 def _lesson(**kw) -> str:
+    # is_trial 默认 True：匿名 play 调用假定可达（体验卷分层见 test_anon_trial.py）
     fields = dict(topic="观点审核测试", status="approved", content_json={"sections": []},
-                  inquiry_json=PKG, inquiry_status="pending_review", is_published=True)
+                  inquiry_json=PKG, inquiry_status="pending_review", is_published=True,
+                  is_trial=True)
     fields.update(kw)
     with SessionLocal() as s:
         lesson = Lesson(**fields)

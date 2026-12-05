@@ -53,7 +53,9 @@ def list_lessons():
                 "inquiry_status": g("inquiry_status") or "draft",
                 "approved_count": sum(1 for f in ("status", "sandbox_status", "script_status", "inquiry_status")
                                       if (g(f) or "") == "approved"),
-                "is_published": bool(g("is_published")), "created_at": g("created_at")}
+                "is_published": bool(g("is_published")),
+                "is_trial": bool(g("is_trial")),
+                "created_at": g("created_at")}
 
     if settings.db_driver == "cloudbase":
         rows, total = _cb_lessons().list_recent(50)  # 总数走 RPC lesson_count
@@ -99,7 +101,8 @@ def patch_publish(lesson_id: str, body: dict):
 
 @router.patch("/{lesson_id}")
 def patch_lesson(lesson_id: str, body: dict):
-    """改课题名 / 主题描述 / 朝代归类（门户筛选轴，枚举见 app/dynasty.py，管理后台可编辑）"""
+    """改课题名 / 主题描述 / 朝代归类（门户筛选轴，枚举见 app/dynasty.py，管理后台可编辑）
+    / 体验卷标记（spec: add-anon-trial-entitlement D1；仅已上架课件可设，匿名权益口径）"""
     from ..dynasty import DYNASTY_IDS
 
     body = body or {}
@@ -109,12 +112,16 @@ def patch_lesson(lesson_id: str, body: dict):
     dynasty = str(body.get("dynasty", "") or "").strip()
     if dynasty and dynasty not in DYNASTY_IDS:
         raise HTTPException(400, "dynasty 需为合法枚举值（app/dynasty.py DYNASTIES）")
-    if not topic and desc is None and "dynasty" not in body:
-        raise HTTPException(400, "topic / description / dynasty 至少提供一项")
+    want_trial = bool(body["is_trial"]) if "is_trial" in body else None
+    if not topic and desc is None and "dynasty" not in body and want_trial is None:
+        raise HTTPException(400, "topic / description / dynasty / is_trial 至少提供一项")
     if settings.db_driver == "cloudbase":
         cb = _cb_lessons()
-        if not cb.exists(lesson_id):
+        row = cb.get(lesson_id)
+        if not row:
             raise HTTPException(404, "课件不存在")
+        if want_trial and not row.get("is_published"):
+            raise HTTPException(400, "仅已上架课件可设为体验卷")
         patch = {"updated_at": now().isoformat()}
         if topic:
             patch["topic"] = topic
@@ -122,22 +129,30 @@ def patch_lesson(lesson_id: str, body: dict):
             patch["description"] = desc
         if "dynasty" in body:
             patch["dynasty"] = dynasty
+        if want_trial is not None:
+            patch["is_trial"] = want_trial
         cb.update_fields(lesson_id, patch)
         row = cb.get(lesson_id)
-        return {"topic": row["topic"], "description": row.get("description"), "dynasty": row.get("dynasty") or ""}
+        return {"topic": row["topic"], "description": row.get("description"), "dynasty": row.get("dynasty") or "",
+                "is_trial": bool(row.get("is_trial"))}
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
         if not lesson:
             raise HTTPException(404, "课件不存在")
+        if want_trial and not lesson.is_published:
+            raise HTTPException(400, "仅已上架课件可设为体验卷")
         if topic:
             lesson.topic = topic
         if desc is not None:
             lesson.description = desc
         if "dynasty" in body:
             lesson.dynasty = dynasty
+        if want_trial is not None:
+            lesson.is_trial = want_trial
         lesson.updated_at = now()
         s.commit()
-        return {"topic": lesson.topic, "description": lesson.description, "dynasty": lesson.dynasty}
+        return {"topic": lesson.topic, "description": lesson.description, "dynasty": lesson.dynasty,
+                "is_trial": lesson.is_trial}
 
 
 # 课件级联子表清单（P1 修复批次：单一来源，delete 与任何未来清理逻辑共用；新子表必须登记于此）

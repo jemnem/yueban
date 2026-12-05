@@ -3,19 +3,27 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getPlay } from '../api'
 import type { PlayData } from '../api'
+import LoginGuideSheet from '../components/LoginGuideSheet.vue'
 
 const route = useRoute()
 const router = useRouter()
 const data = ref<PlayData | null>(null)
 const err = ref('')
+// 体验卷兜底（spec: add-anon-trial-entitlement）：匿名直达非体验卷 URL → 登录引导（不透出技术错误）
+const trialLocked = ref(false)
 
 onMounted(async () => {
   try {
     data.value = await getPlay(route.params.id as string)
   } catch (e: any) {
-    err.value = e.message
+    if (e?.code === 403 || e?.code === 'TRIAL_LOCKED') trialLocked.value = true
+    else err.value = e.message
   }
 })
+function goLogin() {
+  trialLocked.value = false
+  router.push({ path: '/login', query: { redirect: route.fullPath } })
+}
 
 const script = computed(() => data.value?.folds?.script)
 
@@ -48,7 +56,11 @@ const folds = computed(() => {
 
 <template>
   <main class="page page-wide">
-    <div v-if="err" class="err">{{ err }}<br /><button class="ghost" @click="router.push('/')">返回卷宗架</button></div>
+    <div v-if="trialLocked" class="trial-hold">
+      <p class="trial-note">该卷宗需登录后解锁，看看其他已开放的卷宗吧。</p>
+      <button class="ghost" @click="router.push('/')">返回卷宗架</button>
+    </div>
+    <div v-else-if="err" class="err">{{ err }}<br /><button class="ghost" @click="router.push('/')">返回卷宗架</button></div>
     <div v-else-if="!data" class="loading">展开卷宗…</div>
     <template v-else>
       <section class="detail-hero">
@@ -64,5 +76,12 @@ const folds = computed(() => {
         </button>
       </section>
     </template>
+    <LoginGuideSheet :open="trialLocked" @close="router.push('/')" @go-login="goLogin" />
   </main>
 </template>
+
+<style scoped>
+/* 体验卷兜底占位（add-anon-trial-entitlement）：追加样式，不改既有规则 */
+.trial-hold { padding: 64px 0; text-align: center; }
+.trial-note { color: var(--paper); opacity: 0.85; font-size: 14px; margin-bottom: 16px; }
+</style>

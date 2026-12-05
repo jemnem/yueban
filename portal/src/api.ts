@@ -25,6 +25,17 @@ async function req(path: string, init?: RequestInit) {
   })
   if (r.status === 404) throw Object.assign(new Error('包不存在或未上架'), { code: 404 })
   if (r.status === 503) throw Object.assign(new Error('知乎 OAuth 申请中，暂未开放登录'), { code: 503 })
+  if (r.status === 403) {
+    // 体验卷拦截（spec: add-anon-trial-entitlement D2）：结构化 detail，前端据此引导登录
+    let code = 'FORBIDDEN'
+    let msg = '该卷宗需要登录后解锁'
+    try {
+      const d = await r.json()
+      if (d?.detail?.code) code = d.detail.code
+      if (d?.detail?.message) msg = d.detail.message
+    } catch { /* 非 JSON 响应走兜底文案 */ }
+    throw Object.assign(new Error(msg), { code })
+  }
   if (!r.ok) throw Object.assign(new Error(`请求失败（${r.status}）`), { code: r.status })
   return r.json()
 }
@@ -50,6 +61,7 @@ export interface PkgCard {
   tags: { subject: string; minutes: number; choices_total: number; infer_density: number }
   folds: { script: boolean; sandbox: boolean; content: boolean; inquiry: boolean }
   price: string
+  is_trial: boolean  // 体验卷标记（spec: add-anon-trial-entitlement D2）：匿名仅可达体验卷
 }
 
 export interface PlayData {
