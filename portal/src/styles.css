@@ -300,6 +300,125 @@ body::before {
 .me-item { display: flex; justify-content: space-between; align-items: center; background: var(--paper); border-radius: 12px; padding: 14px 16px; box-shadow: var(--shadow); font-size: 14px; }
 .me-item .st { font-size: 12px; color: var(--gold); }
 
+/* ---------- 登录（/login，卷宗序章：桌面分栏 / 移动单列，原型 prototypes/login-email-*.html） ---------- */
+.login-stage {
+  flex: 1; width: 100%; max-width: 960px; margin: 0 auto;
+  padding: 6px 16px calc(96px + env(safe-area-inset-bottom));
+}
+@media (min-width: 640px) {
+  .login-stage {
+    display: grid; grid-template-columns: 5fr 7fr; gap: 40px; align-items: stretch;
+    padding-top: 48px; padding-bottom: 60px;
+  }
+}
+
+/* 移动题签页眉（<640px）：小朱印 + 站名 + 第零折面包屑 */
+.login-head { padding: 12px 2px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.lh-seal { position: relative; width: 40px; height: 40px; background: var(--accent); display: grid; place-items: center; flex: none; }
+.lh-seal::after { content: ''; position: absolute; inset: 5px; border: 1px solid rgba(246, 239, 227, 0.7); }
+.lh-seal b { font-family: var(--serif); font-weight: 900; font-size: 17px; color: #f6efe3; }
+.lh-brand { font-family: var(--serif); font-size: 12px; color: var(--paper); opacity: 0.75; letter-spacing: 3px; line-height: 1.5; }
+.lh-brand b { display: block; font-size: 15px; font-weight: 700; color: var(--paper); opacity: 1; letter-spacing: 1px; }
+.lh-crumb { flex-basis: 100%; font-size: 12px; color: rgba(246, 239, 227, 0.55); letter-spacing: 2px; margin-top: 6px; }
+.lh-crumb em { color: var(--gold); font-style: normal; }
+@media (min-width: 640px) { .login-head { display: none; } }
+
+/* 桌面卷宗封面（≥640px）：竖排题签 + 四折副题 + 金线角框 + 朱印 */
+.login-cover { display: none; }
+@media (min-width: 640px) {
+  .login-cover {
+    display: block; position: relative; min-height: 480px;
+    border-right: 1px solid rgba(246, 239, 227, 0.14); margin-right: 4px; padding-right: 24px;
+  }
+  .lc-frame { position: absolute; inset: 4px 8px; pointer-events: none; border: 1px solid rgba(246, 239, 227, 0.2); }
+  .lc-frame::before, .lc-frame::after { content: ''; position: absolute; width: 18px; height: 18px; border-color: var(--gold); border-style: solid; }
+  .lc-frame::before { top: -1px; left: -1px; border-width: 2px 0 0 2px; }
+  .lc-frame::after { bottom: -1px; right: -1px; border-width: 0 2px 2px 0; }
+  .lc-vtitle {
+    position: absolute; top: 30px; right: 36px; height: 300px;
+    writing-mode: vertical-rl; font-family: var(--serif); font-weight: 900;
+    font-size: 34px; letter-spacing: 7px; color: var(--paper);
+  }
+  .lc-vsub {
+    position: absolute; top: 42px; right: 98px; height: 230px;
+    writing-mode: vertical-rl; font-family: var(--serif); font-size: 13px;
+    letter-spacing: 6px; color: rgba(246, 239, 227, 0.5);
+  }
+  .lc-line { position: absolute; bottom: 104px; left: 14px; right: 14px; height: 1px; background: linear-gradient(to right, var(--gold), transparent 70%); opacity: 0.6; }
+  .lc-seal { position: absolute; bottom: 36px; left: 14px; width: 72px; height: 72px; background: var(--accent); display: grid; place-items: center; }
+  .lc-seal::after { content: ''; position: absolute; inset: 5px; border: 1px solid rgba(246, 239, 227, 0.7); }
+  .lc-seal span { font-family: var(--serif); font-weight: 900; font-size: 23px; color: #f6efe3; writing-mode: vertical-rl; letter-spacing: 2px; line-height: 1.15; }
+  .lc-foot { position: absolute; bottom: 44px; left: 106px; font-size: 11px; color: rgba(246, 239, 227, 0.45); letter-spacing: 3px; }
+}
+
+/* 表单卡（双端共用） */
+.login-card { margin-top: 14px; }
+.login-card h1 { font-family: var(--serif); font-size: 26px; margin-top: 6px; }
+.login-lede {
+  margin: 10px 0 22px; font-family: var(--serif); font-size: 14px; color: var(--ink-2);
+  border-left: 3px solid var(--gold); padding-left: 10px; line-height: 1.8;
+}
+@media (min-width: 640px) { .login-card { margin-top: 0; align-self: start; } }
+.login-label { display: block; font-size: 12px; letter-spacing: 2px; color: var(--ink-2); }
+.login-row { display: flex; gap: 10px; margin-top: 8px; }
+.login-input {
+  flex: 1; min-width: 0; background: var(--paper-2); border: 1px solid var(--line); border-radius: 10px;
+  padding: 12px 14px; font-size: 15px; font-family: var(--sans); color: var(--ink);
+}
+.login-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.login-send { flex: none; font-size: 13px; padding: 0 16px; white-space: nowrap; }
+/* 发码按钮双形态：桌面内联「获取验证码」/ 移动显式整行「向这个邮箱发送验证码」 */
+.login-send-web { display: none; }
+.login-send-m { display: block; width: 100%; margin-top: 10px; font-size: 13px; padding: 11px; }
+@media (min-width: 640px) {
+  .login-send-web { display: block; }
+  .login-send-m { display: none; }
+}
+
+/* 验证码格：filled 描边态 / 移动 2:3 竖比例 / 桌面固定宽 */
+.login-codes { display: flex; gap: 8px; margin-top: 8px; }
+.login-code {
+  flex: 1; min-width: 0; aspect-ratio: 1 / 1.33; text-align: center;
+  background: var(--paper-2); border: 1.5px solid var(--line); border-radius: 10px;
+  font-size: 22px; font-family: var(--serif); font-weight: 700; color: var(--ink);
+  caret-color: var(--accent); transition: border-color 0.15s;
+}
+.login-code:focus { outline: none; border-color: var(--accent); background: var(--paper); box-shadow: 0 0 0 2px var(--accent-soft); }
+.login-code.filled { border-color: var(--ink-2); }
+@media (min-width: 640px) { .login-code { flex: none; width: 56px; aspect-ratio: auto; height: 64px; } }
+
+/* 发码提示行 + 独立重发 */
+.login-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-2); margin-top: 8px; min-height: 18px; }
+.login-resend { background: none; border: none; color: var(--accent); font-size: 12px; cursor: pointer; font-family: var(--sans); padding: 2px; }
+.login-resend:disabled { color: var(--ink-2); opacity: 0.6; cursor: not-allowed; }
+.login-go { margin-top: 16px; font-size: 15px; padding: 13px; }
+
+/* 错误 / 成功 note 条（aria-live 语义在模板上） */
+.login-note { margin-top: 14px; padding: 10px 13px; font-size: 13px; line-height: 1.7; border-radius: 8px; }
+.login-note.err { background: var(--accent-soft); border-left: 3px solid var(--accent); color: var(--accent); }
+.login-note.ok { background: rgba(166, 124, 46, 0.12); border-left: 3px solid var(--gold); color: var(--gold); }
+
+/* 成功态：朱印落章（全页唯一入场动效，rotate -4° + 缩放落章） */
+.login-done { text-align: center; padding: 64px 0 20px; }
+.login-stamp {
+  width: 110px; height: 110px; margin: 0 auto 20px; background: var(--accent); border-radius: 8px;
+  display: grid; place-items: center; position: relative; transform: rotate(-4deg);
+  box-shadow: 0 6px 18px rgba(154, 44, 44, 0.4);
+  animation: login-stamp 0.28s cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+.login-stamp::after { content: ''; position: absolute; inset: 7px; border: 1.5px solid rgba(246, 239, 227, 0.75); }
+.login-stamp span { font-family: var(--serif); font-weight: 900; font-size: 21px; color: #f6efe3; writing-mode: vertical-rl; letter-spacing: 3px; }
+@keyframes login-stamp { 0% { transform: rotate(-4deg) scale(1.6); opacity: 0; } 100% { transform: rotate(-4deg) scale(1); opacity: 1; } }
+.login-done h2 { font-family: var(--serif); font-size: 22px; color: var(--paper); outline: none; }
+.login-done p { margin-top: 6px; font-size: 13px; color: rgba(246, 239, 227, 0.6); }
+
+/* 登录页可达性：朱红虚线焦点框 + 动效偏好降级 */
+.login-stage :focus-visible { outline: 2px dashed var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  .login-stamp { animation: none; }
+  .login-stage .login-code, .login-stage .login-input, .login-stage .primary { transition: none; }
+}
+
 /* ---------- 底部导航 ---------- */
 .tabbar {
   position: fixed; bottom: 0; left: 0; right: 0; z-index: 30;

@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { getCatalog, getPlayProgress } from '../api'
 import { getAnonUuid } from '../user'
+import { loggedIn, loginEmail, signOut, authAvailable } from '../auth'
 import { notify } from '../ui'
 
 const router = useRouter()
@@ -20,9 +21,17 @@ onMounted(async () => {
 })
 
 function onLogin() {
-  // P0：OAuth 未批准 → 提示；P1：跳 /api/oauth/start?anon_uuid=…（302 到知乎授权）
-  notify('知乎 OAuth 申请中，暂未开放登录')
+  // 知乎 OAuth 未批准前不展示（spec: email-otp-login 任务 6.1），登录入口走邮箱验证码
+  // 携带来源页：登录成功后回跳「我的」恢复意图（optimize-email-login-flow design D4）
+  router.push({ path: '/login', query: { redirect: '/me' } })
 }
+
+async function onLogout() {
+  await signOut()
+  // SIGNED_OUT 事件会把 loggedIn 归零（auth.ts onAuthStateChange）；本机匿名进度不受影响
+  notify('已退出登录，本机进度保留')
+}
+
 const open = (id: string) => router.push(`/pkg/${id}`)
 </script>
 
@@ -42,12 +51,25 @@ const open = (id: string) => router.push(`/pkg/${id}`)
         </div>
       </div>
     </div>
-    <div class="me-card">
+
+    <!-- 登录态：账号卡（spec: email-otp-login 任务 6.2） -->
+    <div v-if="loggedIn" class="me-card">
       <h3>账号</h3>
-      <p>绑定知乎账号后，进度可跨设备漫游（功能筹备中）。登录开放后可在此退出登录。</p>
+      <p>已解锁全部历史档案，畅玩无阻。</p>
+      <div class="me-uid">邮箱：{{ loginEmail || '已登录' }}</div>
       <div style="display: grid; margin-top: 12px">
-        <button class="primary" style="font-size: 14px; padding: 12px" @click="onLogin">使用知乎账号登录</button>
+        <button class="primary" style="font-size: 14px; padding: 12px" @click="onLogout">退出登录</button>
       </div>
+    </div>
+
+    <!-- 匿名态：登录入口卡（spec: email-otp-login 任务 6.1；知乎入口在其能力启用前不展示） -->
+    <div v-else class="me-card">
+      <h3>账号</h3>
+      <p>登录后可解锁全部历史档案。</p>
+      <div v-if="authAvailable" style="display: grid; margin-top: 12px">
+        <button class="primary" style="font-size: 14px; padding: 12px" @click="onLogin">使用邮箱验证码登录</button>
+      </div>
+      <p v-else style="margin-top: 12px; font-size: 12px; color: var(--ink-2)">登录暂未开放</p>
     </div>
     </div>
   </main>
