@@ -55,15 +55,25 @@ export async function verifyOtp(
   return { accessToken, email: data.session?.user?.email ?? '' }
 }
 
+/** 直读 SDK 本地凭据（含过期自动刷新，与 getSession 内部第一步同源）。
+ * PG 新代环境 /auth/v1/user/me 已废弃（恒返回 SDK_UPGRADE_REQUIRED），getSession 会因
+ * user 信息拉取失败整体报错 → 凭据明明还在却被判为未登录（同设备反复登录的根因）。
+ * 故登录态恢复与 Bearer 注入均改走凭据直读，不调 user/me。 */
+async function getCredentials(): Promise<{ access_token?: string } | null> {
+  if (!authAvailable) return null
+  try {
+    const a = requireAuth() as any
+    const t = await a.oauthInstance.oauth2client.getCredentials()
+    if (!t || t.scope === 'accessKey') return null
+    return t
+  } catch {
+    return null  // 凭据缺失/刷新失败：视为未登录
+  }
+}
+
 /** 当前 CloudBase access_token（请求层注入 Bearer 用；无登录态返回空串） */
 export async function getAccessToken(): Promise<string> {
-  if (!authAvailable) return ''
-  try {
-    const { data } = await requireAuth().getSession()
-    return data.session?.access_token ?? ''
-  } catch {
-    return ''
-  }
+  return (await getCredentials())?.access_token ?? ''
 }
 
 /** 退出登录（进度保留：只清 CloudBase 会话，不动本机匿名 uuid） */
@@ -76,41 +86,59 @@ export async function signOut() {
 
 // ---------- 响应式登录态（Me 页 / api.ts 注入共用） ----------
 const EMAIL_KEY = 'sb_login_email'
+// 进度派生键（spec: add-account-profile-progress）：登录接口返回的 cb:<外部ID>，
+// beacon 无 header 通道，埋点 user_id 与 nonce 签名键靠它保持一致
+const USER_KEY = 'sb_user_key'
+// 门户会话 token（email_login 签发，后端按 admin_sessions 校验）：
+// Bearer 必须用它——CloudBase access_token 在会话表查不到，带它调 profile 类端点恒 401
+const PORTAL_TOKEN = 'sb_portal_token'
 
 export const loggedIn = ref(false)
 export const loginEmail = ref('')
 
-export function markLoggedIn(email: string) {
+/** 当前进度派生键（登录态）；匿名返回空串 */
+export function getUserKey(): string {
+  try { return localStorage.getItem(USER_KEY) || '' } catch { return '' }
+}
+
+/** 门户会话 token（登录态）；匿名返回空串 */
+export function getPortalToken(): string {
+  try { return localStorage.getItem(PORTAL_TOKEN) || '' } catch { return '' }
+}
+
+export function markLoggedIn(email: string, userKey = '', portalToken = '') {
   loggedIn.value = true
   loginEmail.value = email
-  try { localStorage.setItem(EMAIL_KEY, email) } catch { /* 私密模式 */ }
+  try {
+    localStorage.setItem(EMAIL_KEY, email)
+    if (userKey) localStorage.setItem(USER_KEY, userKey)
+    if (portalToken) localStorage.setItem(PORTAL_TOKEN, portalToken)
+  } catch { /* 私密模式 */ }
 }
 
 function markLoggedOut() {
   loggedIn.value = false
   loginEmail.value = ''
-  try { localStorage.removeItem(EMAIL_KEY) } catch { /* 私密模式 */ }
+  try {
+    localStorage.removeItem(EMAIL_KEY)
+    localStorage.removeItem(USER_KEY)
+    localStorage.removeItem(PORTAL_TOKEN)
+  } catch { /* 私密模式 */ }
 }
 
-/** 启动时恢复登录态 + 监听 SIGNED_OUT（App.vue 调一次，tasks 4.3） */
+/** 启动时恢复登录态 + 监听 SIGNED_OUT（App.vue 调一次，tasks 4.3）
+ * 恢复口径：凭据直读（见 getCredentials 注释），邮箱/派生键/门户 token 取本地缓存——绕开已废弃的 user/me。
+ * 门户 token 缺失（旧版本登录后升级）：仅 CloudBase 凭据在而门户会话丢失 → 重新登录后恢复完整三件套 */
 export function initAuthState() {
   if (!authAvailable) return
   requireAuth().onAuthStateChange((event) => {
     if (event === 'SIGNED_OUT') markLoggedOut()
   })
-  requireAuth()
-    .getSession()
-    .then(({ data }) => {
-      if (data.session?.access_token) {
-        const email =
-          (data.session as any).user?.email ||
-          (data.session as any).user?.user_metadata?.email ||
-          localStorage.getItem(EMAIL_KEY) ||
-          ''
-        markLoggedIn(email)
-      } else {
-        markLoggedOut()
-      }
-    })
-    .catch(() => markLoggedOut())
+  getCredentials().then((t) => {
+    if (t?.access_token) {
+      markLoggedIn(localStorage.getItem(EMAIL_KEY) || '', getUserKey(), getPortalToken())
+    } else {
+      markLoggedOut()
+    }
+  })
 }

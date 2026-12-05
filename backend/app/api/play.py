@@ -5,7 +5,7 @@ real_choice/review_marks 等内部字段防剧透——但揭底 reveal 直发�
 完局（finished）仍照常统计上报，仅保留为运营看板口径，不做内容门禁；如需重新加锁，
 恢复各端点的 _user_finished 判定即可（git 历史见 770795a 之前版本）。
 权益校验（spec: player-entitlements）：数据期上架包隐式免费，entitlements 行存在则按行放行。"""
-from fastapi import APIRouter, Header, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
@@ -13,6 +13,8 @@ from ..config import settings
 from ..db import SessionLocal
 from ..models import Entitlement, Lesson, PlaySession, QuotaCounter, utcnow
 from ..pipeline.product_gate import any_approved, is_approved
+from .deps import resolve_user_key
+from .me import record_last_lesson
 from .nonces import sign_nonce
 
 router = APIRouter(prefix="/api/play", tags=["play"])
@@ -145,7 +147,7 @@ def _check_entitlement(lesson_id: str, user_key: str) -> None:
 
 
 @router.get("/progress")
-def play_progress(x_user_key: str = Header(default="")) -> dict:
+def play_progress(x_user_key: str = Depends(resolve_user_key)) -> dict:
     """各上架包完局进度（Me 页轻量探测，P1 修复）：{lesson_id: true}——替代逐包拉全量 play 数据"""
     finished: dict[str, bool] = {}
     if x_user_key:
@@ -173,7 +175,7 @@ def play_progress(x_user_key: str = Header(default="")) -> dict:
 
 
 @router.get("/{lesson_id}")
-def play_data(lesson_id: str, x_user_key: str = Header(default=""), response: Response = None) -> dict:
+def play_data(lesson_id: str, x_user_key: str = Depends(resolve_user_key), response: Response = None) -> dict:
     response.headers["Cache-Control"] = "no-store"  # 同 URL 不同匿名身份数据不同，严禁缓存
     """x-user-key：门户匿名 uuid（localStorage）；匿名即可达，登录用户传派生键。"""
     _check_entitlement(lesson_id, x_user_key)
@@ -214,6 +216,7 @@ def play_data(lesson_id: str, x_user_key: str = Header(default=""), response: Re
             inquiry = _project_inquiry(row.get("inquiry_json") or {})
             inquiry["analyses_count"] = analyses_count
             resp["folds"]["inquiry"] = inquiry
+        record_last_lesson(x_user_key, lesson_id)  # 进入课件成功 → 覆盖写「上次玩的课件」
         return resp
     with SessionLocal() as s:
         lesson = s.get(Lesson, lesson_id)
@@ -256,6 +259,7 @@ def play_data(lesson_id: str, x_user_key: str = Header(default=""), response: Re
             inquiry = _project_inquiry(lesson.inquiry_json or {})
             inquiry["analyses_count"] = analyses_count  # 已生成深度分析数
             resp["folds"]["inquiry"] = inquiry
+        record_last_lesson(x_user_key, lesson_id)  # 进入课件成功 → 覆盖写「上次玩的课件」
         return resp
 
 
@@ -289,33 +293,37 @@ def _published_row_or_404(lesson_id: str) -> dict:
 
 
 @router.get("/{lesson_id}/inquiry")
-def play_inquiry(lesson_id: str, x_user_key: str = Header(default=""), response: Response = None) -> dict:
+def play_inquiry(lesson_id: str, x_user_key: str = Depends(resolve_user_key), response: Response = None) -> dict:
     response.headers["Cache-Control"] = "no-store"
     """折四状态 + 立场卡包（全折开锁：仅审核闸门）。"""
     if settings.db_driver == "cloudbase":
         row = _published_row_or_404(lesson_id)
+        record_last_lesson(x_user_key, lesson_id)
         return {"lesson_id": row["id"], "status": row.get("inquiry_status") or "draft",
                 "finished": _user_finished(lesson_id, x_user_key), "inquiry": _project_inquiry(row.get("inquiry_json") or {})}
     with SessionLocal() as s:
         lesson = _published_or_404(s, lesson_id)
+        record_last_lesson(x_user_key, lesson_id)
         inquiry = lesson.inquiry_json or {}
         return {"lesson_id": lesson.id, "status": lesson.inquiry_status or "draft",
                 "finished": _user_finished(lesson_id, x_user_key), "inquiry": _project_inquiry(inquiry)}
 
 
 @router.get("/{lesson_id}/inquiry/analyses")
-def play_inquiry_analyses(lesson_id: str, x_user_key: str = Header(default=""), response: Response = None) -> dict:
+def play_inquiry_analyses(lesson_id: str, x_user_key: str = Depends(resolve_user_key), response: Response = None) -> dict:
     response.headers["Cache-Control"] = "no-store"
     """已审核通过的深度观点列表（按时间倒序）；未通过/草稿不对客户端下发。"""
     from ..models import InquiryCard
 
     if settings.db_driver == "cloudbase":
         _published_row_or_404(lesson_id)
+        record_last_lesson(x_user_key, lesson_id)
         cards = _cb_play().approved_analyses(lesson_id)
         return {"analyses": [{"card_id": c["id"], "angle": c["stance"], "title": c["claim"],
                               "created_at": c["created_at"]} for c in cards]}
     with SessionLocal() as s:
         _published_or_404(s, lesson_id)
+        record_last_lesson(x_user_key, lesson_id)
         cards = s.scalars(select(InquiryCard).where(
             InquiryCard.lesson_id == lesson_id, InquiryCard.origin == "ai",
             InquiryCard.status == "approved").order_by(InquiryCard.created_at.desc())).all()
@@ -324,7 +332,7 @@ def play_inquiry_analyses(lesson_id: str, x_user_key: str = Header(default=""), 
 
 
 @router.get("/{lesson_id}/inquiry/analyze/stream")
-def play_analyze_stream(lesson_id: str, angle: str, x_user_key: str = Header(default="")):
+def play_analyze_stream(lesson_id: str, angle: str, x_user_key: str = Depends(resolve_user_key)):
     """按视角流式生成深度分析（SSE）：stage → delta → done（落库走适宜性闸门）。"""
     import json as _json
 
@@ -377,7 +385,7 @@ def play_analyze_stream(lesson_id: str, angle: str, x_user_key: str = Header(def
 
 
 @router.get("/inquiry/cards/{card_id}")
-def play_inquiry_card(card_id: str, x_user_key: str = Header(default=""), response: Response = None) -> dict:
+def play_inquiry_card(card_id: str, x_user_key: str = Depends(resolve_user_key), response: Response = None) -> dict:
     response.headers["Cache-Control"] = "no-store"
     """单条深度分析读取（rail 切换）：白名单投影，不泄露内部字段。"""
     from ..models import InquiryCard

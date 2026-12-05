@@ -14,6 +14,8 @@ const router = useRouter()
 const data = ref<Awaited<ReturnType<typeof getPlay>> | null>(null)
 const err = ref('')
 const actNo = ref(1) // 弃坑埋点用：当前幕序（ScriptPlayer 通过 progress 同步）
+// 续读直达（我的页继续游玩卡）：带 ?char= 上次角色时跳过选角页直接入局
+const resumeChar = (route.query.char as string) || ''
 
 onMounted(async () => {
   try {
@@ -48,7 +50,7 @@ function onEnd(p: {
   <main class="play-wrap">
     <div v-if="err" class="err">{{ err }}<br /><button class="ghost" @click="router.push('/')">返回卷宗架</button></div>
     <div v-else-if="!script" class="loading">入局准备…</div>
-    <ScriptPlayer v-else :script="script" @end="onEnd" @progress="(n) => (actNo = n)"
+    <ScriptPlayer v-else :script="script" :initial-char="resumeChar" @end="onEnd" @progress="(n) => (actNo = n)"
       @character="(id: string) => setCharacter(id)" />
   </main>
 </template>

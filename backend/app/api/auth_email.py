@@ -14,12 +14,14 @@ import jwt as pyjwt
 import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from ..config import settings
 from ..constants import ADMIN_SESSION_DAYS
 from ..db import SessionLocal
-from ..models import AdminSession, UserIdentity, uid, utcnow
+from ..models import AdminSession, Entitlement, PlaySession, UserIdentity, uid, utcnow
+from .deps import derive_user_key
 
 router = APIRouter(prefix="/api/auth/email", tags=["auth-email"])
 
@@ -85,12 +87,29 @@ class EmailLoginBody(BaseModel):
     access_token: str
 
 
+def _merge_anon_progress(s, anon_uuid: str, user_key: str) -> None:
+    """登录并入（spec: add-account-profile-progress，design D3，SQLA 轨同事务执行）：
+    play_sessions 匿名行改指派生键（无唯一约束，直接 UPDATE；重复登录无行可改，幂等）
+    + entitlements 匿名行复制到派生键（同课冲突跳过，匿名行保留，id 重生成防 PK 撞）。"""
+    s.execute(update(PlaySession).where(PlaySession.user_id == anon_uuid)
+              .values(user_id=user_key))
+    _sel = select(
+        func.md5(func.concat(Entitlement.id, user_key)),
+        literal(user_key), Entitlement.lesson_id, Entitlement.source, Entitlement.granted_at,
+    ).where(Entitlement.user_key == anon_uuid)
+    s.execute(pg_insert(Entitlement)
+              .from_select(["id", "user_key", "lesson_id", "source", "granted_at"], _sel,
+                           include_defaults=False)
+              .on_conflict_do_nothing(index_elements=["user_key", "lesson_id"]))
+
+
 @router.post("/login")
 def email_login(body: EmailLoginBody) -> dict:
     anon_uuid = body.anon_uuid[:32]
     if not anon_uuid:
         raise HTTPException(400, "缺少匿名身份")
     external_id = verify_cloudbase_token(body.access_token)  # 无效 → 401，不落库
+    user_key = derive_user_key(external_id)
 
     now = utcnow()
     token = secrets.token_hex(32)
@@ -98,8 +117,10 @@ def email_login(body: EmailLoginBody) -> dict:
         from ..storage_cb import sessions as cb_sessions
         cb_sessions.bind_identity(anon_uuid=anon_uuid, zhihu_user_id=external_id,
                                   bound_at=now, provider="cloudbase_email")
+        cb_sessions.merge_anon_progress(anon_uuid=anon_uuid, user_key=user_key)
         cb_sessions.create_session(token=token, kind="portal", created_at=now,
-                                   expires_at=now + timedelta(days=ADMIN_SESSION_DAYS))
+                                   expires_at=now + timedelta(days=ADMIN_SESSION_DAYS),
+                                   external_id=external_id)
     else:
         with SessionLocal() as s:
             # 绑定幂等（同 oauth/callback 口径）：唯一约束 (anon_uuid, provider, 外部ID) 兜底并发
@@ -107,8 +128,9 @@ def email_login(body: EmailLoginBody) -> dict:
                       .values(id=uid(), anon_uuid=anon_uuid, provider="cloudbase_email",
                               zhihu_user_id=external_id, bound_at=now)
                       .on_conflict_do_nothing(index_elements=["anon_uuid", "provider", "zhihu_user_id"]))
-            s.add(AdminSession(token=token, kind="portal", created_at=now,
-                               expires_at=now + timedelta(days=ADMIN_SESSION_DAYS)))
+            _merge_anon_progress(s, anon_uuid, user_key)  # 并入与签发同事务（design D3）
+            s.add(AdminSession(token=token, kind="portal", external_id=external_id,
+                               created_at=now, expires_at=now + timedelta(days=ADMIN_SESSION_DAYS)))
             s.commit()
-    return {"ok": True, "token": token, "kind": "portal",
+    return {"ok": True, "token": token, "kind": "portal", "user_key": user_key,
             "expires_at": (now + timedelta(days=ADMIN_SESSION_DAYS)).isoformat()}

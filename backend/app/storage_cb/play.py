@@ -59,6 +59,15 @@ def finished_lessons(user_key: str, lesson_ids: list[str]) -> dict[str, bool]:
     return {r["lesson_id"]: True for r in rows}
 
 
+def user_recent(user_key: str, limit: int = 50) -> list[dict]:
+    """用户最近游玩行（me/summary 用，时间倒序）。"""
+    if not user_key:
+        return []
+    return client.select(PLAY, filters={"user_id": f"eq.{user_key}"},
+                         columns="lesson_id,session_type,abandon_node,verified,decision_seq,created_at,character_id",
+                         order="created_at.desc", limit=limit)
+
+
 def approved_ai_count(lesson_id: str) -> int:
     from . import lessons as cb_lessons
     return cb_lessons.approved_ai_counts([lesson_id]).get(lesson_id, 0)

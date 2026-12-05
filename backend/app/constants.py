@@ -10,8 +10,9 @@ ADMIN_SESSION_DAYS = 7
 
 # ---- 游玩时长两套口径（有意区分，勿统一）----
 # 完局判定（nonces.verify_nonce）：服务端时钟测量的最短游玩时长（秒），
-# 低于此的 nonce 一律不算完局——真实玩家不可能 30s 内走完全部决策
-MIN_PLAY_SECONDS = 30
+# 低于此的 nonce 一律不算完局——主要挡 curl 秒刷（运营决策 2026-12-05：30s → 10s，
+# 真实下限与 STATS_MIN_DWELL_MS 对齐；决策覆盖 ≥3 幕仍保留，防刷主力是 nonce+决策不是时长）
+MIN_PLAY_SECONDS = 10
 # 有效访问口径（stats 看板）：停留 ≥10s 的会话计为有效开局（含中途弃坑）。
 # 与上面的「完局」口径不同：完局要求 nonce 验签 + 全部决策，这里是宽松的到达口径
 STATS_MIN_DWELL_MS = 10_000

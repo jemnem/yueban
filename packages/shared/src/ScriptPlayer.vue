@@ -6,8 +6,9 @@ import {
   advance, branchText, settleEnding,
   type ScriptAct, type ScriptData, type ScriptEnding,
 } from './engine'
+import { trackDecision } from './beacon'
 
-const props = defineProps<{ script: ScriptData }>()
+const props = defineProps<{ script: ScriptData; initialChar?: string }>()
 const emit = defineEmits<{
   (e: 'end', payload: {
     ending: ScriptEnding; fate: number; charName: string
@@ -25,6 +26,7 @@ const pending = ref<ReturnType<typeof advance> | null>(null)
 const ended = ref<ScriptEnding | null>(null)
 const curAct = ref<ScriptAct | null>(null)
 const actNo = ref(1)
+const actEnterAt = ref(0) // 本幕进入时间戳：决策停留时长埋点用（与 SandboxBoard 同口径）
 
 const meta = computed(() => (props.script?.meta || {}) as Record<string, string>)
 const characters = computed(() => props.script?.characters || [])
@@ -32,6 +34,11 @@ const myActs = computed(() =>
   (props.script?.acts || []).filter((a) => a.character_id === charId.value)
     .sort((a, b) => a.no - b.no))
 const char = computed(() => characters.value.find((c) => c.id === charId.value))
+
+// 续读直达（spec: me 继续游玩卡）：外部指定上次角色时跳过选角页，直接进入第 1 幕
+if (props.initialChar && characters.value.some((c) => c.id === props.initialChar)) {
+  pickChar(props.initialChar)
+}
 
 function pickChar(id: string) {
   charId.value = id
@@ -42,6 +49,7 @@ function pickChar(id: string) {
   phase.value = 'act'
   actNo.value = 1
   curAct.value = myActs.value[0] || null
+  actEnterAt.value = Date.now()
   emit('character', id)
   emit('progress', 1)
 }
@@ -50,6 +58,8 @@ function choose(i: number) {
   if (pickedIdx.value >= 0 || !curAct.value) return
   const idx = Number(i)
   pickedIdx.value = idx
+  // 决策埋点（折内幕号 + 选项 + 本幕停留）：beacon 未开局（审核预览）时静默不入账
+  trackDecision(curAct.value.no, idx, Date.now() - actEnterAt.value)
   const c = curAct.value.choices[idx]
   fate.value += (c?.deltas?.fate as number) || 0
   // 推进语义只在引擎里算一次（goto 跳转/提前终局/缺省后继），下一幕按钮应用
@@ -65,6 +75,7 @@ function nextAct() {
   if (p.kind === 'settle') return settle()
   curAct.value = p.act
   if (p.index > 0) { actNo.value = p.index; emit('progress', p.index) }
+  actEnterAt.value = Date.now()
   pickedIdx.value = -1
   phase.value = 'act'
 }

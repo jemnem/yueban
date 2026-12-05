@@ -1,6 +1,8 @@
 """认证依赖：Bearer 会话 token。kind 区分会话域——admin=管理端 / portal=玩家门户，互斥校验：
-玩家 token 不被管理墙接受（spec: zhihu-oauth 会话域隔离），管理 token 也不通过门户校验。"""
-from fastapi import Depends, HTTPException, status
+玩家 token 不被管理墙接受（spec: zhihu-oauth 会话域隔离），管理 token 也不通过门户校验。
+另含进度身份键解析（resolve_user_key，spec: add-account-profile-progress D2）：portal 会话
+派生键 cb:<外部ID> 为登录用户唯一进度身份，匿名回落 x-user-key。"""
+from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from ..config import settings
@@ -34,3 +36,49 @@ def require_admin(c: HTTPAuthorizationCredentials | None = Depends(bearer)) -> N
 
 def require_portal_user(c: HTTPAuthorizationCredentials | None = Depends(bearer)) -> None:
     _require_kind(c, "portal", HTTPException(status.HTTP_401_UNAUTHORIZED, "需要门户会话"))
+
+
+def portal_user_key(c: HTTPAuthorizationCredentials | None = Depends(bearer)) -> str:
+    """门户会话 → 派生键（profile/me 端点用）：无有效会话或会话行无外部ID → 401（fail closed）。
+    external_id 为空的旧会话行（本变更前签发）同样 401，前端重新登录即可。"""
+    if not c:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "需要门户会话")
+    token = c.credentials
+    if settings.db_driver == "cloudbase":
+        from ..storage_cb import sessions as cb_sessions
+        ext = cb_sessions.portal_external_id(token)
+        if ext:
+            return derive_user_key(ext)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "需要门户会话")
+    with SessionLocal() as s:
+        row = s.get(AdminSession, token)
+        if (row and row.kind == "portal" and row.expires_at > utcnow()
+                and row.external_id):
+            return derive_user_key(row.external_id)
+    raise HTTPException(status.HTTP_401_UNAUTHORIZED, "需要门户会话")
+
+
+def derive_user_key(external_id: str) -> str:
+    """派生进度键（design D1）：同一外部ID跨设备跨会话恒定。"""
+    return f"cb:{external_id}"
+
+
+def resolve_user_key(
+    x_user_key: str = Header(default=""),
+    c: HTTPAuthorizationCredentials | None = Depends(bearer),
+) -> str:
+    """进度身份键解析（design D2）：有效 portal 会话且会话行含外部ID → 派生键；
+    否则原样返回 x-user-key（匿名请求零变化；解析失败一律回落，公开端点不被伪造 Bearer 打断）。"""
+    if not c:
+        return x_user_key
+    token = c.credentials
+    if settings.db_driver == "cloudbase":
+        from ..storage_cb import sessions as cb_sessions
+        ext = cb_sessions.portal_external_id(token)
+        return derive_user_key(ext) if ext else x_user_key
+    with SessionLocal() as s:
+        row = s.get(AdminSession, token)
+        if (row and row.kind == "portal" and row.expires_at > utcnow()
+                and row.external_id):
+            return derive_user_key(row.external_id)
+    return x_user_key

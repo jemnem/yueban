@@ -10,8 +10,11 @@ import themeTang from './themes/tang.json'
 import themeSong from './themes/song.json'
 import themeRepublic from './themes/republic.json'
 
-const props = defineProps<{ lesson: any; fullscreen?: boolean; sandboxLabel?: string; scriptLabel?: string; backLabel?: string; keyboard?: boolean }>()
-const emit = defineEmits<{ (e: 'flip', screen: number): void; (e: 'sandbox'): void; (e: 'script'): void; (e: 'back'): void }>()
+const props = defineProps<{ lesson: any; fullscreen?: boolean; sandboxLabel?: string; scriptLabel?: string; backLabel?: string; keyboard?: boolean;
+  /* 出口屏通用化（spec: portal-product-flow）：课件不一定有沙盘——nextLabel 让导读出口屏指向
+     任意「下一折」产物，exitBody/exitNote 随之定制；sandboxLabel 路径（管理端）行为不变 */
+  nextLabel?: string; exitBody?: string; exitNote?: string }>()
+const emit = defineEmits<{ (e: 'flip', screen: number): void; (e: 'sandbox'): void; (e: 'script'): void; (e: 'back'): void; (e: 'next'): void }>()
 
 const THEMES: Record<string, any> = { default: themeDefault, 'late-qing': themeLateQing, tang: themeTang, song: themeSong, republic: themeRepublic }
 const tokens = computed(() => resolveTheme(props.lesson, THEMES))
@@ -22,7 +25,9 @@ const screens = computed(() => {
   if (!l?.meta) return []
   const list: any[] = [{ kind: 'cover' }]
   for (const s of l.sections ?? []) list.push({ kind: 'section', s })
-  if (props.sandboxLabel) list.push({ kind: 'exit' })  // 出口屏：导读 → 沙盘的交接页
+  // 出口屏：导读 → 下一折的交接页。有任一 CTA（下一折/沙盘/回卷宗）即渲染——
+  // 即使课件没有后续产物也保留收束屏（否则导读读完戛然而止），主按钮回落「回到卷宗」
+  if (props.sandboxLabel || props.nextLabel || props.backLabel) list.push({ kind: 'exit' })
   return list
 })
 const next = () => { if (cur.value < screens.value.length - 1) { cur.value++; emit('flip', cur.value) } }
@@ -63,7 +68,7 @@ const CN_NUM = ['壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖', '
 const chapters = computed(() => {
   const list = ['引']
   ;(props.lesson?.sections ?? []).forEach((s: any, i: number) => list.push(s?.dim || CN_NUM[i] || String(i + 1)))
-  if (props.sandboxLabel) list.push('局')
+  if (props.sandboxLabel || props.nextLabel || props.backLabel) list.push('局')
   return list
 })
 watch(() => props.lesson, () => {  // 编辑预览换课时复位滚动位置
@@ -110,10 +115,16 @@ const rootStyle = computed(() => {
   return style
 })
 const DIM_EN: Record<string, string> = { 时间: 'TIME', 地点: 'PLACE', 人物: 'PEOPLE', 事件: 'EVENT', 起因: 'CAUSE', 经过: 'COURSE', 结果: 'RESULT' }
+// 出口屏文案：与具体产物解耦（课件不一定有沙盘）；调用方可经 exitBody 覆盖定制
+const hasNextCta = computed(() => !!(props.nextLabel || props.sandboxLabel))
+const exitBody = computed(() => props.exitBody
+  || (hasNextCta.value
+    ? '你已经看到这节课的四件事与完整因果。<br>接下来，换一个视角走进这段历史——<br>你看到的、做出的，都会不一样。'
+    : '这段历史的四件事与完整因果，你已经读完。<br>回到卷宗——可以再走一局剧本，也可以读读其余几折。'))
 // 按课题哈希轮换文案：同一课每次打开一致，不同课各不相同
 const bySeed = (arr: string[], seed: string) => arr[Array.from(seed).reduce((a, c) => a + c.charCodeAt(0), 0) % arr.length]
 const tip = computed(() => bySeed([
-  '这一节课，先把事情看清楚。<br>看完这几屏，再进沙盘推演。',
+  '这一节课，先把事情看清楚。<br>看完这几屏，再往下走。',
   '课本里这节课只有一页。<br>背后的事，比你以为的长得多。',
   '先别翻书。<br>看完这几屏，再猜猜课本会怎么写。',
   '历史不是年份表。<br>今天这几屏，可能和你的印象不太一样。',
@@ -170,19 +181,18 @@ const tip = computed(() => bySeed([
           <figcaption>{{ sc.s.caption }}，具体表述以史料记载为准</figcaption>
         </figure>
 
-        <!-- 出口屏：导读 → 沙盘演练的交接（spec: sandbox-entry） -->
+        <!-- 出口屏：导读 → 下一折产物的交接（spec: sandbox-entry；portal-product-flow 通用化） -->
         <div v-else-if="sc.kind === 'exit'" class="wrap center exit-screen">
           <div class="t0 gold">课 已 导 读</div>
           <h2 class="exit-h">历史读完了，<span class="exit-hl">接下来怎么走？</span></h2>
-          <p class="exit-p">
-            你已经看到这节课的四件事与完整因果。<br>
-            沙盘演练里，你将站上当时的决策关口——<br>
-            每一步选择，都会改写历史的走向。
-          </p>
-          <button class="exit-cta" @click.stop="emit('sandbox')">{{ sandboxLabel }} →</button>
+          <p class="exit-p" v-html="exitBody"></p>
+          <!-- 主按钮：有下一折指向下一折；产物读完时主按钮就是「回到卷宗」（不再重复渲染次按钮） -->
+          <button v-if="nextLabel || sandboxLabel" class="exit-cta"
+                  @click.stop="nextLabel ? emit('next') : emit('sandbox')">{{ nextLabel || sandboxLabel }} →</button>
+          <button v-else-if="backLabel" class="exit-cta" @click.stop="emit('back')">← {{ backLabel }}</button>
           <div v-if="scriptLabel"><button class="exit-cta script" @click.stop="emit('script')">{{ scriptLabel }} →</button></div>
-          <div v-if="backLabel"><button class="exit-cta back" @click.stop="emit('back')">← {{ backLabel }}</button></div>
-          <div class="exit-note">推演 · 非史实 · 结局由你改写</div>
+          <div v-if="backLabel && hasNextCta"><button class="exit-cta back" @click.stop="emit('back')">← {{ backLabel }}</button></div>
+          <div class="exit-note">{{ exitNote || (hasNextCta ? '推演 · 非史实 · 结局由你改写' : '一折已毕 · 其余各折见卷宗页') }}</div>
         </div>
       </section>
     </template>

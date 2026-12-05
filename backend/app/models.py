@@ -157,6 +157,9 @@ class AdminSession(Base):
     __tablename__ = "admin_sessions"
     token: Mapped[str] = mapped_column(String(64), primary_key=True)  # secrets.token_hex(32)
     kind: Mapped[str] = mapped_column(String(10), default="admin")  # admin/portal
+    # portal 会话专属：签发时写入的 CloudBase 外部ID（spec: add-account-profile-progress D1），
+    # admin 会话恒为空；进度派生键 cb:<external_id> 由本列推导，请求层免重复验签
+    external_id: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: utcnow() + timedelta(days=7))
 
@@ -188,6 +191,18 @@ class Entitlement(Base):
     lesson_id: Mapped[str] = mapped_column(ForeignKey("lessons.id", ondelete="CASCADE"), index=True)
     source: Mapped[str] = mapped_column(String(20), default="free")  # free/payment/membership/redeem
     granted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class UserProfile(Base):
+    """账号资料（spec: add-account-profile-progress D4）：键=派生键（cb:<外部ID>），仅登录用户有行"""
+    __tablename__ = "user_profiles"
+    user_key: Mapped[str] = mapped_column(String(64), primary_key=True)  # 派生键
+    nickname: Mapped[str] = mapped_column(String(64), default="")  # 1–12 字，空串=未设置
+    # 「上次玩的课件」（spec: portal-progress-stats D1）：课件=历史主题，只记最近一次；
+    # 门户数据接口（play_data / inquiry analyses）成功返回时服务端自记，客户端零触发
+    last_lesson_id: Mapped[str] = mapped_column(String(32), default="")
+    last_played_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
 class AppSetting(Base):

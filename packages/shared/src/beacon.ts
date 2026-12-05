@@ -12,6 +12,7 @@ let cur = {
   decisions: [] as Record<string, unknown>[],
   startedAt: 0,       // 本局开始时间戳
   nodeEnterAt: 0,     // 进入当前幕/节点的时间戳（算 dwell）
+  lastNode: '' as string | number,  // 最近到达的幕/节点（pagehide 兜底弃坑上报用）
   ended: false,       // 完局/已上报，防止重复与弃坑误报
 }
 
@@ -23,9 +24,14 @@ function getChannel(): string {
   return ADMIN_PATHS.includes(location.pathname) ? 'admin' : 'web'
 }
 
-// admin 渠道固定 "admin"；其他渠道匿名 uuid（localStorage 持久化）
+// admin 渠道固定 "admin"；其他渠道：登录用户=进度派生键（sb_user_key，与服务端 nonce 签名键一致），
+// 匿名=localStorage 匿名 uuid（spec: add-account-profile-progress，beacon 无 header 通道）
 function getUserId(): string {
   if (getChannel() === 'admin') return 'admin'
+  try {
+    const uk = localStorage.getItem('sb_user_key')
+    if (uk) return uk
+  } catch { /* 私密模式回落 uuid */ }
   let u = localStorage.getItem('sb_uuid')
   if (!u) {
     u = crypto.randomUUID().replace(/-/g, '')
@@ -46,7 +52,7 @@ function base() {
 
 // 开局：type='script'|'sandbox'
 export function startSession(type: 'script' | 'sandbox', lessonId: string) {
-  cur = { lessonId, type, character: '', decisions: [], startedAt: Date.now(), nodeEnterAt: Date.now(), ended: false }
+  cur = { lessonId, type, character: '', decisions: [], startedAt: Date.now(), nodeEnterAt: Date.now(), lastNode: '', ended: false }
 }
 
 // 选角：剧本杀开局后调用（弃坑局也能带上角色；startSession 不依赖它）
@@ -58,6 +64,7 @@ export function setCharacter(id: string) {
 // 每次选择：node=act_no(剧本杀) 或 node_id(沙盘)，dwellMs=在该幕/节点的停留
 export function trackDecision(node: string | number, optIdx: number, dwellMs?: number) {
   if (cur.ended) return
+  cur.lastNode = node
   const d: Record<string, unknown> = cur.type === 'script'
     ? { act_no: node, choice_idx: optIdx }
     : { node_id: node, opt_idx: optIdx }
@@ -93,4 +100,14 @@ export function trackVisit(lessonId: string, type: 'inquiry' | 'guide' = 'inquir
 export function reportShare(endingId: string) {
   if (!cur.type || !cur.lessonId) return
   send({ ...base(), share_event: true, ending_id: endingId })
+}
+
+// pagehide 兜底（spec: portal-progress-stats D2）：直接关标签页/刷新/切后台被杀时，
+// Vue 的 onBeforeUnmount 弃坑上报不会执行，这里补一次；路由内跳转不触发 pagehide（SPA 不卸载文档）。
+// abandon_node 空串语义=完局，兜底弃坑必须带非空节点：优先最近决策节点，无决策回落 'pageclose'
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    if (cur.ended || !cur.type || !cur.lessonId) return
+    abandonSession(cur.lastNode || 'pageclose')
+  })
 }

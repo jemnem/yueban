@@ -1,26 +1,27 @@
 <script setup lang="ts">
 /** 结局页（design D8）：结局卡 + 真实历史对照 + 行动钩子（进导读/再走一次/回卷宗） */
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getPlay } from '../api'
+import { getPlay, nextFold, foldRoute, FOLD_LABEL, type PlayData } from '../api'
 import { takeLastEnding } from '../session'
 
 const route = useRoute()
 const router = useRouter()
 const info = ref(takeLastEnding(route.params.id as string))
 const reveal = ref<any>(null)
+const data = ref<PlayData | null>(null)
 
 onMounted(async () => {
-  if (!info.value) {
-    // 兜底：完局数据在服务端（本页可达 = 有完局记录）→ 用揭底折还原角色真实结局
-    try {
-      const d = await getPlay(route.params.id as string)
-      reveal.value = d.folds?.reveal || null
-    } catch { /* 404 由 err 显示 */ }
-  }
+  try {
+    // 总是取 play 数据：结局兜底用揭底折；主按钮「下一折」级联也要 folds_available
+    data.value = await getPlay(route.params.id as string)
+    if (!info.value) reveal.value = data.value.folds?.reveal || null
+  } catch { /* 404 由 err 显示 */ }
 })
 
-const toGuide = () => router.push(`/lesson/${route.params.id}`)
+// 下一折级联（spec: portal-product-flow）：结局页主按钮指向下一个仍上架的产物；无下一折则回卷宗
+const next = computed(() => nextFold(data.value?.folds_available, 'script'))
+const goNext = () => next.value && router.push(foldRoute(next.value, route.params.id as string))
 const again = () => router.push(`/play/${route.params.id}`)
 const toReplay = () => router.push(`/pkg/${route.params.id}`)
 </script>
@@ -56,9 +57,10 @@ const toReplay = () => router.push(`/pkg/${route.params.id}`)
         </div>
       </section>
       <div class="end-actions play-foot">
-        <button class="primary" @click="toGuide">进入案卷导读 →</button>
+        <button v-if="next" class="primary" @click="goNext">{{ FOLD_LABEL[next] }} →</button>
+        <button v-else class="primary" @click="toReplay">回到卷宗</button>
         <button class="ghost" @click="again">再走一次</button>
-        <button class="ghost" @click="toReplay">回到卷宗</button>
+        <button v-if="next" class="ghost" @click="toReplay">回到卷宗</button>
       </div>
       </div>
     </template>

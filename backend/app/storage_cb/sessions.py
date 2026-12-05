@@ -30,14 +30,35 @@ def session_valid(token: str, kind: str) -> bool:
     return _parse_ts(rows[0]["expires_at"]) > datetime.now(timezone.utc)
 
 
-def create_session(*, token: str, kind: str, created_at: datetime, expires_at: datetime) -> None:
-    """落库会话行（token 由调用方生成并返回给客户端，与 SQLA 路径一致）。"""
+def create_session(*, token: str, kind: str, created_at: datetime, expires_at: datetime,
+                   external_id: str = "") -> None:
+    """落库会话行（token 由调用方生成并返回给客户端，与 SQLA 路径一致）。
+    external_id：portal 会话签发时的外部ID（spec: add-account-profile-progress D1），admin 恒空。"""
     client.insert(SESSIONS, [{
         "token": token,
         "kind": kind,
+        "external_id": external_id,
         "created_at": created_at.isoformat(),
         "expires_at": expires_at.isoformat(),
     }])
+
+
+def portal_external_id(token: str) -> str:
+    """portal 会话行中的外部ID（resolve_user_key 用，design D2）。
+    会话无效/kind 不符/未过期/external_id 为空 → 返回空串（调用方回落 x-user-key）。"""
+    rows = client.select(SESSIONS, filters={"token": f"eq.{token}"},
+                         columns="kind,expires_at,external_id", limit=1)
+    if not rows or rows[0]["kind"] != "portal" or not rows[0].get("external_id"):
+        return ""
+    if _parse_ts(rows[0]["expires_at"]) <= datetime.now(timezone.utc):
+        return ""
+    return rows[0]["external_id"]
+
+
+def merge_anon_progress(anon_uuid: str, user_key: str) -> None:
+    """登录并入（spec: add-account-profile-progress，design D3）：网关无跨语句事务，
+    下沉为 PG RPC 单语句保证原子（幂等：重复调用无行可改/冲突跳过）。"""
+    client.rpc("merge_anon_progress", {"p_anon_uuid": anon_uuid, "p_user_key": user_key})
 
 
 def delete_session(token: str) -> None:

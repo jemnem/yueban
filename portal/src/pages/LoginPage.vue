@@ -97,9 +97,9 @@ async function onVerify() {
   try {
     // 1. CloudBase 验码登录（验证码生成/校验托管，本端不自建）
     const { accessToken, email: loginEmail } = await verifyOtp(verifyOtpFn.value as any, code.value)
-    markLoggedIn(loginEmail || email.value.trim())
-    // 2. 后端绑定 + 换取门户会话（design D2：外部身份只是绑定行，归并键保持匿名口径）
-    await postEmailLogin(getAnonUuid(), accessToken)
+    // 2. 后端绑定 + 换取门户会话（服务端同事务把本机匿名进度并入账号派生键档案）
+    const bind = await postEmailLogin(getAnonUuid(), accessToken)
+    markLoggedIn(loginEmail || email.value.trim(), bind.user_key, bind.token)
     // 3. 页内朱印成功反馈（取代 toast），随后回跳来源页恢复意图
     done.value = true
     await nextTick()

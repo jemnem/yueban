@@ -17,8 +17,10 @@ import {
   type SandboxData, type SandboxStep,
 } from './engine'
 
-const props = defineProps<{ data: SandboxData; sources?: any[]; lesson?: string; keyboard?: boolean; preview?: boolean }>()
+const props = defineProps<{ data: SandboxData; sources?: any[]; lesson?: string; keyboard?: boolean; preview?: boolean;
+  /* 该课件是否有深度探究产物（spec: portal-product-flow）：不传=有（管理端预览兼容），无则复盘面板不显示「下一步：深度探究」 */ hasInquiry?: boolean }>()
 const emit = defineEmits<{ (e: 'back'): void; (e: 'inquiry'): void }>()
+const showInquiry = props.hasInquiry !== false
 
 const THEMES: Record<string, any> = { default: themeDefault, 'late-qing': themeLateQing, tang: themeTang, song: themeSong, republic: themeRepublic }
 const tokens = computed(() => resolveTheme({ theme: { id: props.data.theme } }, THEMES))
@@ -517,7 +519,7 @@ defineExpose({ state, view })
         <div class="sb-actions">
           <button v-if="!preview" class="sb-btn" @click="emit('back')">回到卷宗</button>
           <button class="sb-btn" @click="restart">重开沙盘</button>
-          <button v-if="!preview" class="sb-btn sb-inquiry" @click="emit('inquiry')">下一步：深度探究 →</button>
+          <button v-if="!preview && showInquiry" class="sb-btn sb-inquiry" @click="emit('inquiry')">下一步：深度探究 →</button>
         </div>
       </div>
     </div>

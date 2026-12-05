@@ -56,6 +56,6 @@ def _clean_tables():
         s.execute(text(
             "TRUNCATE lessons, sources, generation_tasks, artifacts, llm_usage, "
             "quota_counters, inquiry_cards, admin_sessions, user_identities, "
-            "entitlements, app_settings, play_sessions, "
+            "entitlements, app_settings, play_sessions, user_profiles, "
             "ops_actions, ops_insights, ops_runs, ops_rules RESTART IDENTITY CASCADE"))
         s.commit()

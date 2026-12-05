@@ -127,6 +127,24 @@ def parse_sql_migrations() -> dict[str, dict]:
                 cols[col] = {"type": _norm_sql_type(type_str),
                              "nullable": nullable, "pk": is_pk}
             tables[name] = {"columns": cols, "pk": table_pk, "fks": fks}
+        # ALTER TABLE ... ADD COLUMN（增量迁移加列；仅叠加到已建表）
+        for m in re.finditer(
+                r"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(\w+)\s+ADD\s+COLUMN\s+"
+                r"(?:IF\s+NOT\s+EXISTS\s+)?\"?(\w+)\"?\s+([^;\n]+)", sql, re.I):
+            name = m.group(1).lower()
+            if name not in tables:
+                continue
+            col, defn = m.group(2).lower(), m.group(3)
+            type_str = defn.split()[0]
+            tm = re.match(r"^(VARCHAR|NUMERIC|TIMESTAMP|TIMESTAMPTZ)\s*\([^)]*\)",
+                          defn, re.I)
+            if tm:  # 带长度/精度类型补齐括号段（如 VARCHAR(64)）
+                type_str = tm.group(0)
+            tables[name]["columns"][col] = {
+                "type": _norm_sql_type(type_str),
+                "nullable": not re.search(r"\bNOT\s+NULL\b", defn, re.I),
+                "pk": False,
+            }
     return tables
 
 

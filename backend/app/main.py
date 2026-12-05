@@ -95,6 +95,9 @@ def create_app() -> FastAPI:
         # 邮箱验证码登录（spec: email-otp-login）：login 公开（凭据校验在端点内 fail closed）
         from .api.auth_email import router as auth_email_router
         application.include_router(auth_email_router)
+        # 「我的」页聚合（spec: add-account-profile-progress）：summary 匿名可达，profile 端点内 fail closed
+        from .api.me import router as me_router
+        application.include_router(me_router)
     # ---- 混合组（stats：beacon 公开上报，dashboard 在 stats.py 内自带 require_admin）----
     # 双形态均挂载：public 服务要 beacon，admin 服务要 dashboard
     application.include_router(stats_router, prefix="/api/stats")

@@ -56,6 +56,10 @@ def test_route_table():
         ("GET", "/api/oauth/callback"),
         ("POST", "/api/oauth/logout"),
         ("POST", "/api/auth/email/login"),
+        # 「我的」页聚合（me.py，spec: add-account-profile-progress）
+        ("GET", "/api/me/summary"),
+        ("GET", "/api/me/profile"),
+        ("PUT", "/api/me/profile"),
         ("PATCH", "/api/lessons/{lesson_id}/publish"),
         # 统计埋点（stats.py）
         ("POST", "/api/stats/session"),
