@@ -83,6 +83,9 @@ def run_script_pipeline(lesson_id: str, feedback: str | None = None, reuse_candi
         store.fail_stage(lesson_id, 400, "script", f"素材不足（{len(sources)} < 5），请先完善课件素材")
         return
 
+    # 新一轮生成前清历史工序行（防进度条重放上一轮 done 状态；复用候选时保留 400 已核验角色行）
+    store.reset_stages(lesson_id, 401 if reuse_candidates else 400, 404)
+
     course = {"name": topic, "outline": [], "era": None}
     # 幕次年份锚点：优先复用导读已核验的事实；无导读时直接从素材抽四维事实再投影
     timeline = kc.project_timeline(content)
@@ -240,6 +243,9 @@ def run_script_pipeline(lesson_id: str, feedback: str | None = None, reuse_candi
     try:
         store.stage_upsert(lesson_id, 404, "running")
         kc.normalize_choice_sources(script["acts"], len(sources))  # 幕选项 source_idx 确定性归一
+        n_bf = kc.backfill_choice_sources(script["acts"], characters, len(sources))
+        if n_bf:
+            healed.append(f"幕史料选项素材依据回填自角色卡 {n_bf} 处")
         issues = kc.check_script(script, timeline, len(sources))
         if issues:
             kc.clamp_choices(script["acts"])  # 确定性归一：推演选项 ≤2
@@ -258,6 +264,7 @@ def run_script_pipeline(lesson_id: str, feedback: str | None = None, reuse_candi
                 kc.fill_missing_branches(script["acts"], script["branches"], script["endings"])
                 kc.clamp_choices(script["acts"])
                 kc.normalize_choice_sources(script["acts"], len(sources))
+                kc.backfill_choice_sources(script["acts"], characters, len(sources))
                 issues = kc.check_script(script, timeline, len(sources))
                 if not issues:
                     ok, why = kc.check_real_path(script["acts"], script["endings"])

@@ -363,3 +363,42 @@ def test_normalize_fixes_string_idx_in_full_script():
     kc.normalize_choice_sources(s["acts"], 3)
     issues = [i for i in kc.check_script(s, make_timeline(), 3) if "source_idx" in i]
     assert issues == []
+
+
+# ---------- backfill_choice_sources（回归：采纳洞察整本重生成漏给史料选项 source_idx 致守卫 fail） ----------
+
+def test_backfill_choice_sources_from_character_card():
+    from app.pipeline import script_checks as kc
+
+    characters = [{"id": "c1", "source_idx": [0, 2]}, {"id": "c2", "source_idx": ["1", 9.0, 3]}]
+    acts = [{"no": 1, "character_id": "c1", "choices": [
+        {"label": "史料选项", "plausible": False, "source_idx": []},        # 空 → 回填 [0,2]
+        {"label": "推演选项", "plausible": True, "source_idx": []},         # 推演不回填
+        {"label": "已有依据", "plausible": False, "source_idx": [1]},       # 已有不动
+    ]}, {"no": 2, "character_id": "c2", "choices": [
+        {"label": "史料选项", "plausible": False, "source_idx": [7]},       # 先归一过滤越界后再回填 → ["1",3]→回填语义：7 越界清空后回填
+    ]}, {"no": 3, "character_id": "c9", "choices": [                        # 未知角色 → 不回填
+        {"label": "史料选项", "plausible": False, "source_idx": []},
+    ]}]
+    kc.normalize_choice_sources(acts, 3)
+    n = kc.backfill_choice_sources(acts, characters, 3)
+    assert n == 2
+    cs1, cs2, cs3 = (a["choices"] for a in acts)
+    assert cs1[0]["source_idx"] == [0, 2]
+    assert cs1[1]["source_idx"] == []
+    assert cs1[2]["source_idx"] == [1]
+    assert cs2[0]["source_idx"] == [1]       # 角色卡 ["1",9.0,3] 归一越界过滤 → [1]
+    assert cs3[0]["source_idx"] == []
+
+
+def test_backfill_skips_when_character_card_has_no_valid_idx():
+    from app.pipeline import script_checks as kc
+
+    characters = [{"id": "c1", "source_idx": [9]}]   # 全部越界 → 角色卡无效
+    acts = [{"no": 1, "character_id": "c1", "choices": [
+        {"label": "史料选项", "plausible": False, "source_idx": []},
+    ]}]
+    kc.normalize_choice_sources(acts, 3)
+    n = kc.backfill_choice_sources(acts, characters, 3)
+    assert n == 0
+    assert acts[0]["choices"][0]["source_idx"] == []  # 留给守卫报角色卡/选项问题

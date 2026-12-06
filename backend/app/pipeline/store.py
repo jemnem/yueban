@@ -11,7 +11,7 @@
 
 调用约定：返回值一律是 dict / list[dict] / 标量；写入函数不返回 ORM 对象。
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from ..config import settings
 from ..models import GenerationTask, InquiryCard, Lesson, Source, uid, utcnow
@@ -143,6 +143,40 @@ def reset_stages(lesson_id: str, lo: int, hi: int) -> None:
             GenerationTask.lesson_id == lesson_id,
             GenerationTask.stage >= lo, GenerationTask.stage <= hi))
         s.commit()
+
+
+def heal_stale_script_stages(lesson_id: str, timeout_minutes: int = 15) -> int:
+    """剧本工序惰性自愈：running 超 timeout_minutes 未结束 → 置 failed。
+
+    背景（2026-12-06 实测）：服务重启会杀掉 BackgroundTask，工序行永久停在
+    running，进度条「一直生成中」且无停止手段；15 分钟预约草稿自愈只管
+    draft_json=NULL 的空草稿，管不到工序行。正常单工序最长
+    llm_stream_timeout(180s) × 重问次数 < 15 分钟，阈值安全。
+    由剧本进度轮询端点（GET /script）惰性触发。返回自愈行数。"""
+    cutoff = utcnow() - timedelta(minutes=timeout_minutes)
+    stale_err = "生成中断（服务重启或超时），请重新触发"
+    if is_cloudbase():
+        from ..storage_cb import client
+        from ..storage_cb.lessons import TASKS
+        client.update(TASKS, filters={
+            "lesson_id": f"eq.{lesson_id}",
+            "and": "(stage.gte.400,stage.lte.404,status.eq.running,started_at.lt.%s)"
+                   % cutoff.isoformat()},
+            payload={"status": "failed", "error": stale_err,
+                     "finished_at": _now_iso()})
+        return 0  # REST update 不回行数，调用方重查即见
+    from sqlalchemy import update as _update
+    from ..db import SessionLocal
+    with SessionLocal() as s:
+        res = s.execute(_update(GenerationTask).where(
+            GenerationTask.lesson_id == lesson_id,
+            GenerationTask.stage >= 400, GenerationTask.stage <= 404,
+            GenerationTask.status == "running",
+            GenerationTask.started_at.isnot(None),
+            GenerationTask.started_at < cutoff).values(
+            status="failed", error=stale_err, finished_at=utcnow()))
+        s.commit()
+        return res.rowcount or 0
 
 
 def fail_stage(lesson_id: str, stage: int, product: str, err: str) -> None:

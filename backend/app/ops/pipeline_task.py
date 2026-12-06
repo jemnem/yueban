@@ -28,6 +28,13 @@ def _stage_error(s: Session, lesson_id: str) -> str:
     return (row.error if row is not None and row.error else "") or "剧本管线失败（未知原因）"
 
 
+def _stage404_status(s: Session, lesson_id: str) -> str:
+    row = (s.query(GenerationTask.status)
+           .filter(GenerationTask.lesson_id == lesson_id, GenerationTask.stage == 404)
+           .one_or_none())
+    return row[0] if row else ""
+
+
 def run_action_pipeline(action_id: int) -> None:
     """独立会话跑管线：成功落草稿 → reviewing；失败重试 1 次 → failed + error（design D7）"""
     if settings.db_driver == "cloudbase":
@@ -44,7 +51,9 @@ def run_action_pipeline(action_id: int) -> None:
     for attempt in range(2):  # 自动重试 1 次
         try:
             from ..pipeline.script_runner import run_script_pipeline
-            run_script_pipeline(lesson_id, feedback=feedback, reuse_candidates=True)
+            # patch 模式：以当前正式剧本为基底局部调整（与工作台 review_regenerate patch 一致），
+            # 避免 rewrite 整篇重写导致其他角色内容漂移；无基底时 script_runner 自动降级 rewrite
+            run_script_pipeline(lesson_id, feedback=feedback, reuse_candidates=True, mode="patch")
         except Exception as e:  # noqa: BLE001  管线抛异常也按失败计
             err = f"管线异常: {e}"
             continue
@@ -53,9 +62,15 @@ def run_action_pipeline(action_id: int) -> None:
             status = (lesson.script_status or "") if lesson is not None else ""
             if status == "pending_review":
                 ok = True
-            elif status in ("failed", "approved"):
-                # failed=未过审产物直接置失败；approved=正式版保持可见的失败
-                # （fail_stage 只结束预约占位，不动正式状态）——都按工序错误算失败
+            elif status == "approved":
+                # approved 正式版保持可见（decide_submit_draft：状态列不动、新草稿入审核队列）——
+                # 404 done 即整本重生成成功。此前漏判此分支把成功重生成误标
+                # 「剧本管线失败（未知原因）」（2026-12-06 赤壁之战实测）
+                if _stage404_status(s, lesson_id) == "done":
+                    ok = True
+                else:
+                    err = _stage_error(s, lesson_id)
+            elif status == "failed":
                 err = _stage_error(s, lesson_id)
             else:
                 err = err or "管线未产出草稿（素材或状态不满足）"
@@ -83,14 +98,22 @@ def _run_action_pipeline_cb(action_id: int) -> None:
     for attempt in range(2):  # 自动重试 1 次
         try:
             from ..pipeline.script_runner import run_script_pipeline
-            run_script_pipeline(lesson_id, feedback=feedback, reuse_candidates=True)
+            # patch 模式：以当前正式剧本为基底局部调整（与工作台 review_regenerate patch 一致），
+            # 避免 rewrite 整篇重写导致其他角色内容漂移；无基底时 script_runner 自动降级 rewrite
+            run_script_pipeline(lesson_id, feedback=feedback, reuse_candidates=True, mode="patch")
         except Exception as e:  # noqa: BLE001  管线抛异常也按失败计
             err = f"管线异常: {e}"
             continue
         status = cb_ops.lesson_script_status(lesson_id)
         if status == "pending_review":
             ok = True
-        elif status in ("failed", "approved"):
+        elif status == "approved":
+            # 同 SQLA 轨：approved 正式版状态列不动、草稿入审核队列，404 done 即成功
+            if cb_ops.stage404_status(lesson_id) == "done":
+                ok = True
+            else:
+                err = cb_ops.stage_error(lesson_id)
+        elif status == "failed":
             err = cb_ops.stage_error(lesson_id)
         else:
             err = err or "管线未产出草稿（素材或状态不满足）"

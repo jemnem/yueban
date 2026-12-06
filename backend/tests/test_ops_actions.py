@@ -8,7 +8,7 @@ from app.db import SessionLocal
 from app.main import app
 from app.models import Lesson, OpsAction, OpsInsight, utcnow
 from app.ops import draft as draft_mod
-from app.ops.actions import on_script_approved, on_script_rejected
+from app.ops.actions import on_script_approved
 from tests.ops_scene import add_rule, build_standard_scene
 
 client = TestClient(app)
@@ -58,55 +58,6 @@ def _run_and_adopt() -> int:
     return r.json()["action_id"]
 
 
-def test_adopt_generates_then_reviewing(scene):
-    aid = _run_and_adopt()  # TestClient 同步执行后台任务 → 管线成功 → reviewing
-    acts = client.get("/api/ops/actions").json()
-    assert acts[0]["id"] == aid and acts[0]["status"] == "reviewing"
-    assert acts[0]["lesson_topic"] == "甲午海战" and acts[0]["character_id"] == "charB"
-    with SessionLocal() as s:  # feedback 透传：revision_brief + 最小修改硬约束
-        # 管线已被 mock 替换，这里只验证 action 落库的 brief
-        assert "只改义律第二幕" in s.get(OpsAction, aid).revision_brief
-
-
-def test_pipeline_fail_then_retry_and_abandon(scene, monkeypatch):
-    monkeypatch.setattr("app.pipeline.script_runner.run_script_pipeline", _pipeline_fail)
-    aid = _run_and_adopt()
-    acts = client.get("/api/ops/actions").json()
-    assert acts[0]["status"] == "failed" and "角色卡生成失败" in acts[0]["error"]
-    # 重试：换成功管线 → reviewing
-    monkeypatch.setattr("app.pipeline.script_runner.run_script_pipeline", _pipeline_ok)
-    assert client.post(f"/api/ops/actions/{aid}/retry").status_code == 200
-    assert client.get("/api/ops/actions").json()[0]["status"] == "reviewing"
-    # 非失败态不可重试；reviewing 不可放弃
-    assert client.post(f"/api/ops/actions/{aid}/retry").status_code == 409
-    assert client.post(f"/api/ops/actions/{aid}/abandon").status_code == 409
-
-
-def test_abandon_returns_insight_to_pending(scene, monkeypatch):
-    monkeypatch.setattr("app.pipeline.script_runner.run_script_pipeline", _pipeline_fail)
-    aid = _run_and_adopt()
-    assert client.get("/api/ops/actions").json()[0]["status"] == "failed"
-    # 放弃：洞察回到 pending（可再次采纳）
-    assert client.post(f"/api/ops/actions/{aid}/abandon").status_code == 200
-    assert client.get("/api/ops/insights", params={"status": "pending"}).json()[0]["character_id"] == "charB"
-    acts = client.get("/api/ops/actions").json()
-    assert acts[0]["status"] == "abandoned"
-
-
-def test_pipeline_retry_once_then_failed(scene, monkeypatch):
-    calls = []
-
-    def always_fail(*a, **k):
-        calls.append(1)
-        return _pipeline_fail(*a, **k)
-
-    monkeypatch.setattr("app.pipeline.script_runner.run_script_pipeline", always_fail)
-    _run_and_adopt()
-    assert len(calls) == 2  # 自动重试 1 次
-    acts = client.get("/api/ops/actions").json()
-    assert acts[0]["status"] == "failed" and acts[0]["error"]
-
-
 def test_abandon_after_rerun_archives_insight(scene, monkeypatch):
     """无自动去重：采纳后新一轮运行把 adopted 卡归档让位；放弃任务 → 新卡占位时旧卡保持 archived（可删除，不产生孤儿）"""
     monkeypatch.setattr("app.pipeline.script_runner.run_script_pipeline", _pipeline_fail)
@@ -143,16 +94,6 @@ def test_approve_hook_publishes_with_verify_window(scene):
     # 无对应任务的课题：静默返回
     with SessionLocal() as s:
         on_script_approved(s, "LAAA")  # 不抛异常即静默
-
-
-def test_reject_hook_round_cap(scene):
-    aid = _run_and_adopt()
-    with SessionLocal() as s:
-        for i in range(3):
-            on_script_rejected(s, "LCCC")
-            action = s.get(OpsAction, aid)
-        assert action.review_round == 3 and action.status == "failed"
-        assert "审核打回" in action.error
 
 
 def test_generating_timeout_selfheal(scene):

@@ -342,17 +342,16 @@ def dismiss_insight(insight_id: int) -> dict:
 
 
 def delete_insight(insight_id: int) -> dict:
-    """删除洞察卡：adopted 挂有任务 → 409；关联未放弃任务 → 409；其余可删。"""
+    """删除洞察卡（用户决策 2026-12-06：任何状态的卡均可删——采纳/放弃过的也删）。
+    关联的未终态任务（generating/reviewing）先置 abandoned 防孤儿任务卡；
+    published/done_*/abandoned 任务保留留档（口径与 SQLA 轨一致）。"""
     row = get_insight(insight_id)
     if row is None:
         raise HTTPException(404, "洞察不存在")
-    if row["status"] == "adopted":
-        _raise_409("已采纳洞察挂有任务卡，请先在「已采纳」中放弃任务")
-    linked = client.select(OPS_ACTIONS, columns="id",
-                           filters={"insight_id": f"eq.{insight_id}",
-                                    "status": "neq.abandoned"}, limit=1)
-    if linked:
-        _raise_409("该洞察关联了采纳任务，不可删除")
+    client.update(OPS_ACTIONS, filters={
+        "insight_id": f"eq.{insight_id}",
+        "status": "in.(generating,reviewing)"},
+        payload={"status": "abandoned", "updated_at": _now()})
     client.delete(OPS_INSIGHTS, filters={"id": f"eq.{insight_id}"})
     return {"ok": True, "deleted": insight_id}
 
@@ -528,3 +527,11 @@ def stage_error(lesson_id: str) -> str:
                                   "status": "eq.failed"},
                          order="finished_at.desc", limit=1)
     return (rows[0].get("error") if rows else "") or "剧本管线失败（未知原因）"
+
+
+def stage404_status(lesson_id: str) -> str:
+    """落库工序状态（pipeline_task 判定 approved 正式版重生成是否成功用）。"""
+    rows = client.select("generation_tasks", columns="status",
+                         filters={"lesson_id": f"eq.{lesson_id}", "stage": "eq.404"},
+                         limit=1)
+    return (rows[0].get("status") if rows else "") or ""

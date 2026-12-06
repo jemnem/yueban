@@ -318,8 +318,10 @@ def _get_insight(s, insight_id: int) -> OpsInsight:
 
 
 @router.post("/insights/{insight_id}/adopt")
-def adopt(insight_id: int, background: BackgroundTasks):
-    """采纳（design D7）：本地秒回——落 generating 任务并置 adopted，重生成后台跑"""
+def adopt(insight_id: int):
+    """采纳（design D7 变更 2026-12-06）：落任务并置 adopted，**不自动触发重生成**——
+    由老师在工作台以 patch 模式手动重新生成（revision_brief 作为 feedback 全局约束）；
+    产物过审后 on_script_approved 将任务置 published，动作链仍闭环。"""
     cb = _cb_ops()
     if cb is not None:  # RPC 原子：校验 + 落任务 + 置 adopted
         action_id = cb.adopt(insight_id)
@@ -336,8 +338,6 @@ def adopt(insight_id: int, background: BackgroundTasks):
                 raise HTTPException(409, "该卡无 AI 修订指令（纯数据卡），不可采纳")
             action = ops_actions.start_action(s, row)
             action_id = action.id
-    from ..ops.pipeline_task import run_action_pipeline  # 延迟导入避免循环依赖
-    background.add_task(run_action_pipeline, action_id)
     return {"ok": True, "action_id": action_id, "status": "generating"}
 
 
@@ -377,21 +377,19 @@ def dismiss(insight_id: int):
 
 @router.delete("/insights/{insight_id}")
 def delete_insight(insight_id: int):
-    """删除洞察卡（用户决策 2026-12-02：去重由用户决定，重复卡手动删）。
-    adopted 卡挂有动作链（一对一），删除会孤儿化任务 → 409；pending/rejected/archived 可删。"""
+    """删除洞察卡（用户决策 2026-12-06：任何状态的卡均可删——采纳/放弃过的也删）。
+    关联的未终态任务（generating/reviewing）先置 abandoned 防孤儿任务卡；
+    已上架/回执中的任务（published/done_*）与已放弃任务保留留档。"""
     if _cb_ops() is not None:
         from ..storage_cb import ops as cb_ops
         return cb_ops.delete_insight(insight_id)
     with SessionLocal() as s:
         row = _get_insight(s, insight_id)
-        if row.status == "adopted":
-            raise HTTPException(409, "已采纳洞察挂有任务卡，请先在「已采纳」中放弃任务")
-        linked = (s.query(OpsAction)
-                  .filter(OpsAction.insight_id == insight_id,
-                          OpsAction.status != "abandoned")  # 已放弃的任务不阻止删除
-                  .first())
-        if linked is not None:
-            raise HTTPException(409, "该洞察关联了采纳任务，不可删除")
+        (s.query(OpsAction)
+          .filter(OpsAction.insight_id == insight_id,
+                  OpsAction.status.in_(("generating", "reviewing")))
+          .update({"status": "abandoned", "updated_at": utcnow()},
+                  synchronize_session=False))
         s.delete(row)
         s.commit()
         return {"ok": True, "deleted": insight_id}

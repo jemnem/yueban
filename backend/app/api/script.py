@@ -109,6 +109,8 @@ def get_script(lesson_id: str):
         lesson = _get(lesson_id)
         if lesson is None:
             raise HTTPException(404, "lesson 不存在")
+        from ..pipeline.store import heal_stale_script_stages
+        heal_stale_script_stages(lesson_id)  # 惰性自愈孤儿 running（服务重启/超时中断）
         status = lesson.get("script_status") or "draft"
         script = lesson.get("script_json")
         if status == "pending_review":
@@ -134,6 +136,8 @@ def get_script(lesson_id: str):
             draft = pending_draft(s, lesson_id, "script")
             if draft is not None:
                 script = draft.draft_json
+        from ..pipeline.store import heal_stale_script_stages
+        heal_stale_script_stages(lesson_id)  # 惰性自愈孤儿 running（服务重启/超时中断）
         tasks = s.scalars(
             select(GenerationTask)
             .where(GenerationTask.lesson_id == lesson_id, GenerationTask.stage >= 400)

@@ -409,27 +409,55 @@ def check_choice_structure(acts: list[dict]) -> list[str]:
     return issues
 
 
+def _norm_idx_list(raw) -> list[int]:
+    """宽松归一素材序号列表：str 数字/整值 float/bool 过滤 → int 去重（不做过界检查）。"""
+    idxs: list[int] = []
+    for i in (raw if isinstance(raw, list) else []):
+        if isinstance(i, bool):
+            continue
+        if isinstance(i, int):
+            v = i
+        elif isinstance(i, float) and i.is_integer():
+            v = int(i)
+        elif isinstance(i, str) and i.strip().lstrip("-").isdigit():
+            v = int(i.strip())
+        else:
+            continue
+        if v not in idxs:
+            idxs.append(v)
+    return idxs
+
+
 def normalize_choice_sources(acts: list[dict], n_sources: int) -> None:
     """幕选项 source_idx 确定性归一：str 数字/整值 float → int、过滤越界、去重、非列表置空。
     LLM 常输出 ["3"]、3.0 或漏给；角色卡在 S1 有 audit_candidates 归一，幕选项此前裸奔过守卫。"""
     for a in acts or []:
         for c in a.get("choices") or []:
-            raw = c.get("source_idx")
-            idxs: list[int] = []
-            for i in (raw if isinstance(raw, list) else []):
-                if isinstance(i, bool):
-                    continue
-                if isinstance(i, int):
-                    v = i
-                elif isinstance(i, float) and i.is_integer():
-                    v = int(i)
-                elif isinstance(i, str) and i.strip().lstrip("-").isdigit():
-                    v = int(i.strip())
-                else:
-                    continue
-                if 0 <= v < n_sources and v not in idxs:
-                    idxs.append(v)
-            c["source_idx"] = idxs
+            c["source_idx"] = [v for v in _norm_idx_list(c.get("source_idx")) if 0 <= v < n_sources]
+
+
+def backfill_choice_sources(acts: list[dict], characters: list[dict], n_sources: int) -> int:
+    """史料选项（plausible=false）归一后仍无有效 source_idx 时，回填同角色卡的有效素材序号
+    （幕与角色卡同属一条角色线，素材依据语义一致；角色卡在 S1 已过 audit 归一）。
+    背景：LLM 整本重生成（采纳洞察修订）时普遍漏给幕选项 source_idx，
+    2026-12-06 赤壁之战重生成 6 幕全挂「史料选项无有效 source_idx」。
+    返回回填的选项数。"""
+    char_src: dict[str, list[int]] = {}
+    for c in characters or []:
+        cid = str(c.get("id") or "")
+        idxs = [v for v in _norm_idx_list(c.get("source_idx")) if 0 <= v < n_sources]
+        if cid and idxs:
+            char_src[cid] = idxs
+    filled = 0
+    for a in acts or []:
+        src = char_src.get(str(a.get("character_id") or ""))
+        if not src:
+            continue
+        for ch in a.get("choices") or []:
+            if ch.get("plausible") is False and not ch.get("source_idx"):
+                ch["source_idx"] = list(src)
+                filled += 1
+    return filled
 
 
 def clamp_choices(acts: list[dict], max_plausible: int = 2) -> None:

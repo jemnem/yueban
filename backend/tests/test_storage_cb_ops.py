@@ -209,7 +209,7 @@ def test_reject_conditional_update(monkeypatch):
     assert e.value.status_code == 409
 
 
-def test_dismiss_and_delete_guards(monkeypatch):
+def test_dismiss_guard(monkeypatch):
     state = {"insight": _insight_row(), "linked": []}
 
     def fake_select(table, *, filters=None, columns="*", order=None, limit=None):
@@ -231,21 +231,6 @@ def test_dismiss_and_delete_guards(monkeypatch):
     with pytest.raises(HTTPException) as e:
         cb_ops.dismiss_insight(5)
     assert e.value.status_code == 409
-    # delete：adopted → 409；关联未放弃任务 → 409；否则删除
-    with pytest.raises(HTTPException) as e:
-        cb_ops.delete_insight(5)
-    assert "任务卡" in e.value.detail
-    state["insight"] = _insight_row(status="archived")
-    state["linked"] = [{"id": 1}]
-    with pytest.raises(HTTPException) as e:
-        cb_ops.delete_insight(5)
-    assert "关联了采纳任务" in e.value.detail
-    state["linked"] = []
-    deleted = {}
-    monkeypatch.setattr(cb_client, "delete",
-                        lambda table, *, filters: deleted.update(table=table) or 1)
-    assert cb_ops.delete_insight(5) == {"ok": True, "deleted": 5}
-    assert deleted["table"] == cb_ops.OPS_INSIGHTS
 
 
 # ---------- 动作链：条件更新 / 自愈 / 回执 ----------

@@ -86,25 +86,6 @@ def test_rerun_archives_active_and_creates_new():
     assert r.json()["insights_created"] == 1 and len(_pending()) == 1
 
 
-def test_delete_insight_and_adopted_guard():
-    _run()
-    rid = _pending()[0]["id"]
-    # adopted 卡不可删（挂有动作链）；pending 可物理删除
-    insight_id = rid
-    assert client.delete(f"/api/ops/insights/{insight_id}").status_code == 200
-    assert client.delete(f"/api/ops/insights/{insight_id}").status_code == 404
-    _run()
-    with SessionLocal() as s:
-        row = s.query(OpsInsight).filter_by(status="pending").one()
-        s.add(OpsAction(insight_id=row.id, lesson_id=row.lesson_id, character_id=row.character_id,
-                        product="script", revision_brief="b", status="generating",
-                        review_round=0, baseline_rate=35.8, created_at=utcnow(),
-                        updated_at=utcnow()))
-        s.commit()
-        aid = row.id
-    assert client.delete(f"/api/ops/insights/{aid}").status_code == 409
-
-
 def test_auto_daily_limit_manual_unlimited():
     assert _run(trigger="auto").status_code == 200
     r = _run(trigger="auto")  # 同一 Asia/Shanghai 自然日第二次自动运行
